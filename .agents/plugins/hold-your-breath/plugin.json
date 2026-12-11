@@ -1,0 +1,6 @@
+{
+  "name": "hold-your-breath",
+  "displayName": "Hold Your Breath",
+  "version": "1.0.0",
+  "description": "Workspace plugin bundling the SmartSpectra MCP server and horror-code-reviewer subagent for Hold Your Breath."
+}
