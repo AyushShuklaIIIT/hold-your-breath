@@ -2,7 +2,7 @@
 
 ## Tech Stack (Locked)
 - **Desktop Shell:** Electron (>= 28) + Vite (via Electron Forge)
-- **Game Engine:** Phaser 4 (2D top-down stealth-horror). NEVER introduce Three.js.
+- **Game Engine:** Phaser 4.3+ using its native `World3D` Game Object for first-person retro 32-bit stealth-horror. NEVER introduce Three.js or external 3D libraries.
 - **Biometrics:** `@smartspectra/node-sdk` (Node.js >= 20). Zero LLM Insights calls during gameplay.
 - **UI Layer:** React + Vite (`@vitejs/plugin-react`) for Title Screen, Calibration Overlay, Pause/Game-Over menus, and HUD only.
 - **React–Phaser Boundary:** Phaser 4 owns the 60 FPS canvas and game loop. React MUST NEVER call `setState` on every Phaser `update()` frame or SmartSpectra `metrics` event. Poll or throttle HUD updates to <= 10 Hz.
