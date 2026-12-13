@@ -4,6 +4,7 @@ import started from 'electron-squirrel-startup';
 
 // Skip default menu construction on startup for full horror immersion.
 Menu.setApplicationMenu(null);
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (started) {
@@ -15,6 +16,8 @@ const createWindow = () => {
   const mainWindow = new BrowserWindow({
     width: 1280,
     height: 720,
+    fullscreen: true,
+    show: false,
     useContentSize: true,
     autoHideMenuBar: true,
     backgroundColor: '#05070b',
@@ -27,6 +30,10 @@ const createWindow = () => {
     },
   });
 
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show();
+  });
+
   // and load the index.html of the app.
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
@@ -36,10 +43,28 @@ const createWindow = () => {
     );
   }
 
-  // Open DevTools only during dev server sessions.
-  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
-    mainWindow.webContents.openDevTools();
-  }
+  // Toggle fullscreen (all builds) and DevTools (dev sessions only) via keyboard.
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.isAutoRepeat) return;
+
+    if (input.key === 'F11') {
+      event.preventDefault();
+      mainWindow.setFullScreen(!mainWindow.isFullScreen());
+      return;
+    }
+
+    if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
+      const isF12 = input.key === 'F12';
+      const isInspect =
+        (input.control || input.meta) &&
+        input.shift &&
+        input.key.toLowerCase() === 'i';
+      if (isF12 || isInspect) {
+        event.preventDefault();
+        mainWindow.webContents.toggleDevTools();
+      }
+    }
+  });
 };
 
 // This method will be called when Electron has finished

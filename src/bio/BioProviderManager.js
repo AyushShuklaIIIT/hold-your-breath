@@ -38,7 +38,7 @@ export class BioProviderManager {
       bioState.ready = normalized === 'mock';
       bioState.warningHint =
         normalized === 'live'
-          ? 'SmartSpectra live camera will be connected on Day 5'
+          ? 'Camera sensor unavailable. Switch to Keyboard input.'
           : '';
     });
   }

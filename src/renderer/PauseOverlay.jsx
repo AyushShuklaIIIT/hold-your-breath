@@ -15,48 +15,66 @@ export function PauseOverlay({
       aria-modal="true"
       aria-label="Pause Menu"
     >
-      <div className="screen-panel pause-panel">
-        <div className="screen-eyebrow">SIMULATION SUSPENDED</div>
+      <div className="pause-panel">
+        <div className="pause-eyebrow">SIMULATION SUSPENDED</div>
         <h2 className="pause-heading">PAUSED</h2>
-        <div className="pause-credit-pill">
+        <div className="pause-status-line">
           {bioMode === 'live'
-            ? 'SMARTSPECTRA SESSION STOPPED — 0 CREDITS BURNING'
-            : 'MOCK BIO INPUT SUSPENDED — 0 CREDITS'}
+            ? 'BIOMETRIC SENSOR OFFLINE'
+            : 'KEYBOARD INPUT SUSPENDED'}
         </div>
 
-        <div className="panel-section volume-row">
-          <div className="volume-label-group">
-            <label htmlFor="pause-master-volume" className="section-label">
-              MASTER VOLUME
-            </label>
-            <span className="volume-value">{volumePercent}%</span>
-          </div>
-          <input
-            id="pause-master-volume"
-            type="range"
-            min="0"
-            max="1"
-            step="0.01"
-            value={masterVolume}
-            onChange={(e) => onChangeMasterVolume(Number(e.target.value))}
-            className="visor-slider"
-          />
-        </div>
-
-        <div className="pause-actions">
-          <button type="button" className="btn-primary" onClick={onResume}>
-            RESUME (P / ESC)
-          </button>
+        <nav className="pause-actions" aria-label="Pause Options">
           <button
             type="button"
-            className="btn-secondary"
+            className="horror-menu-item horror-menu-primary"
+            onClick={onResume}
+          >
+            <span className="menu-marker" aria-hidden="true" />
+            <span>RESUME</span>
+          </button>
+
+          <button
+            type="button"
+            className="horror-menu-item"
             onClick={onRestartRun}
           >
-            RESTART RUN
+            <span className="menu-marker" aria-hidden="true" />
+            <span>RESTART RUN</span>
           </button>
-          <button type="button" className="btn-danger" onClick={onQuitToTitle}>
-            QUIT TO TITLE
+
+          <button
+            type="button"
+            className="horror-menu-item horror-menu-danger"
+            onClick={onQuitToTitle}
+          >
+            <span className="menu-marker" aria-hidden="true" />
+            <span>QUIT TO TITLE</span>
           </button>
+        </nav>
+
+        <div className="pause-volume-row">
+          <label htmlFor="pause-master-volume" className="footer-label">
+            VOLUME
+          </label>
+          <div className="horror-slider-wrap">
+            <div
+              className="horror-slider-fill"
+              style={{ width: `${volumePercent}%` }}
+              aria-hidden="true"
+            />
+            <input
+              id="pause-master-volume"
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              value={masterVolume}
+              onChange={(e) => onChangeMasterVolume(Number(e.target.value))}
+              className="horror-slider-input"
+            />
+          </div>
+          <span className="footer-val volume-pct">{volumePercent}%</span>
         </div>
       </div>
     </div>

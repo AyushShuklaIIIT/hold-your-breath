@@ -101,9 +101,9 @@ export function HudOverlay({ paused = false }) {
     (!isSilentHold && (hud.heardAlert || hud.stalkerState === 'CHASE'));
 
   const breathTag = hud.raggedBreathAlert
-    ? 'RAGGED BREATH — IT HEARD YOU'
+    ? 'RAGGED BREATH: IT HEARD YOU'
     : isSilentHold
-      ? 'HOLDING BREATH — SILENT'
+      ? 'HOLDING BREATH: SILENT'
       : isHeard
         ? 'IT HEARD YOU'
         : isGasping
@@ -181,13 +181,15 @@ export function HudOverlay({ paused = false }) {
             className={`visor-objective ${hud.exitUnlocked ? 'objective-unlocked' : ''}`}
           >
             {hud.exitUnlocked
-              ? 'AIRLOCK UNLOCKED — REACH NORTH EXIT'
+              ? 'AIRLOCK UNLOCKED: REACH NORTH EXIT'
               : `POWER RESTORED: ${hud.breakersDone} / ${hud.breakersTotal}`}
           </div>
         </div>
 
         <div className="visor-vitals-block">
-          <span className="visor-mode-pill">{hud.mode.toUpperCase()}</span>
+          <span className="visor-mode-pill">
+            {hud.mode === 'live' ? 'BIOMETRIC' : 'SIMULATED'}
+          </span>
           <span className="visor-bpm">{hud.pulseBpm} BPM</span>
         </div>
       </div>
@@ -227,7 +229,7 @@ export function HudOverlay({ paused = false }) {
       {hud.escaped ? (
         <div className="escaped-overlay" role="status">
           <div className="escaped-title">ESCAPED</div>
-          <div className="escaped-sub">POWER RESTORED — AIRLOCK SEALED</div>
+          <div className="escaped-sub">POWER RESTORED. AIRLOCK SEALED.</div>
           <div className="escaped-time">
             SURVIVAL TIME: {formatSurvivalTime(hud.elapsedSeconds)}
           </div>

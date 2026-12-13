@@ -1,6 +1,6 @@
 import { bioState, resetTransientBioState } from './bioState.js';
 
-const LIVE_STUB_HINT = 'SmartSpectra live camera will be connected on Day 5';
+const LIVE_STUB_HINT = 'Camera sensor unavailable. Switch to Keyboard input.';
 
 /**
  * Day 4 0-credit stub for Live Camera Biometrics mode.

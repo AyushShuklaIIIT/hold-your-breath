@@ -1,3 +1,6 @@
+import { useEffect, useState } from 'react';
+import { TitleBackdrop } from './TitleBackdrop.jsx';
+
 export function TitleScreen({
   bioMode,
   onChangeBioMode,
@@ -6,134 +9,168 @@ export function TitleScreen({
   onEnterFacility,
   onPreviewCalibration,
 }) {
+  const [showControls, setShowControls] = useState(false);
   const volumePercent = Math.round(masterVolume * 100);
+  const isCamera = bioMode === 'live';
+
+  useEffect(() => {
+    if (!showControls) return undefined;
+
+    const handleKeyDown = (event) => {
+      if (event.code === 'Escape') {
+        event.preventDefault();
+        setShowControls(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showControls]);
+
+  const handleToggleInputMode = () => {
+    onChangeBioMode(isCamera ? 'mock' : 'live');
+  };
 
   return (
-    <div className="screen-shell title-screen">
-      <div className="visor-glow-frame" />
-      <div className="screen-panel title-panel">
-        <div className="screen-eyebrow">
-          SECTOR 04 CONTAINMENT BREACH · BIOMETRIC STEALTH HORROR
-        </div>
-        <h1 className="title-heading">HOLD YOUR BREATH</h1>
-        <p className="title-tagline">
-          Restore the 3 emergency circuit breakers and reach the airlock. It
-          hunts what it hears—and moves when you blink.
-        </p>
+    <div className="title-shell">
+      <TitleBackdrop />
+      <div className="title-vignette-frame" aria-hidden="true" />
 
-        <div className="panel-section">
-          <div className="section-label">BIOMETRIC INPUT SOURCE</div>
-          <div
-            className="mode-grid"
-            role="radiogroup"
-            aria-label="Biometric input source"
-          >
-            <button
-              type="button"
-              role="radio"
-              aria-checked={bioMode === 'mock'}
-              className={`mode-card${bioMode === 'mock' ? ' is-selected' : ''}`}
-              onClick={() => onChangeBioMode('mock')}
-            >
-              <div className="mode-card-header">
-                <span className="mode-card-title">Keyboard Mock Mode</span>
-                <span className="mode-badge mode-badge-safe">0 CREDITS</span>
-              </div>
-              <p className="mode-card-desc">
-                Simulate breath-holds, gasps, blinks, speech, and flinches with
-                keyboard controls. Default for safe development &amp; testing.
-              </p>
-            </button>
+      <div className="title-content">
+        <header className="title-header">
+          <div className="title-sector">FACILITY SECTOR 04</div>
+          <h1 className="title-main" data-text="HOLD YOUR BREATH">
+            HOLD YOUR BREATH
+          </h1>
+          <p className="title-subtitle">
+            Restore power. Stay quiet. Do not blink.
+          </p>
+        </header>
 
-            <button
-              type="button"
-              role="radio"
-              aria-checked={bioMode === 'live'}
-              className={`mode-card${bioMode === 'live' ? ' is-selected' : ''}`}
-              onClick={() => onChangeBioMode('live')}
-            >
-              <div className="mode-card-header">
-                <span className="mode-card-title">
-                  Live Camera (SmartSpectra)
-                </span>
-                <span className="mode-badge mode-badge-stub">DAY 5 STUB</span>
-              </div>
-              <p className="mode-card-desc">
-                Enters the visor Calibration Overlay first. Live webcam tracking
-                connects on Day 5 (currently stubbed at 0 credits).
-              </p>
-            </button>
-          </div>
-        </div>
-
-        <div className="panel-section volume-row">
-          <div className="volume-label-group">
-            <label htmlFor="title-master-volume" className="section-label">
-              MASTER VOLUME
-            </label>
-            <span className="volume-value">{volumePercent}%</span>
-          </div>
-          <input
-            id="title-master-volume"
-            type="range"
-            min="0"
-            max="1"
-            step="0.01"
-            value={masterVolume}
-            onChange={(e) => onChangeMasterVolume(Number(e.target.value))}
-            className="visor-slider"
-          />
-        </div>
-
-        <div className="action-row">
+        <nav className="title-menu" aria-label="Main Menu">
           <button
             type="button"
-            className="btn-primary"
+            className="horror-menu-item horror-menu-primary"
             onClick={onEnterFacility}
           >
-            {bioMode === 'live' ? 'CALIBRATE & ENTER' : 'ENTER FACILITY'}
+            <span className="menu-marker" aria-hidden="true" />
+            <span>ENTER FACILITY</span>
           </button>
 
-          {bioMode === 'mock' ? (
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={onPreviewCalibration}
-            >
-              PREVIEW CALIBRATION
-            </button>
-          ) : null}
-        </div>
+          <button
+            type="button"
+            className="horror-menu-item"
+            onClick={onPreviewCalibration}
+          >
+            <span className="menu-marker" aria-hidden="true" />
+            <span>CALIBRATION</span>
+          </button>
 
-        <div className="panel-section how-to-play">
-          <div className="section-label">SURVIVAL PROTOCOL</div>
-          <ul className="protocol-list">
-            <li>
-              <strong>Navigate &amp; Power Up:</strong> Move with{' '}
-              <code>WASD</code>, look with <code>Mouse</code> (click view to
-              lock) or <code>← / →</code>, and hold <code>E</code> for 2s on 3
-              Circuit Breakers before heading to the green Exit Airlock.
-            </li>
-            <li>
-              <strong>Hold Your Breath:</strong> Hold <code>Space</code> to
-              silence breathing (~8s O₂ reserve). Break line of sight or duck
-              into hazard-lit alcoves—rapid toggle spamming triggers ragged
-              breathing noise.
-            </li>
-            <li>
-              <strong>Avoid Bio-Triggers:</strong> Running out of O₂ or pressing{' '}
-              <code>M</code> triggers a loud gasp; <code>B</code> (blink) lets
-              it lunge forward; <code>T</code> (talk) and <code>F</code>{' '}
-              (flinch) draw it toward your wing.
-            </li>
-            <li>
-              <strong>Credit-Safe Pause:</strong> Press <code>P</code> (or{' '}
-              <code>ESC</code> once cursor is unlocked) to pause gameplay and
-              stop biometric tracking immediately.
-            </li>
-          </ul>
-        </div>
+          <button
+            type="button"
+            className="horror-menu-item"
+            aria-expanded={showControls}
+            onClick={() => setShowControls((prev) => !prev)}
+          >
+            <span className="menu-marker" aria-hidden="true" />
+            <span>CONTROLS</span>
+          </button>
+        </nav>
+
+        <footer className="title-footer-controls">
+          <button
+            type="button"
+            className="title-inline-toggle"
+            onClick={handleToggleInputMode}
+          >
+            <span className="footer-label">INPUT:</span>{' '}
+            <span className={isCamera ? 'footer-val-alert' : 'footer-val'}>
+              {isCamera ? 'CAMERA' : 'KEYBOARD'}
+            </span>
+          </button>
+
+          <div className="title-volume-control">
+            <label htmlFor="title-master-volume" className="footer-label">
+              VOLUME
+            </label>
+            <div className="horror-slider-wrap">
+              <div
+                className="horror-slider-fill"
+                style={{ width: `${volumePercent}%` }}
+                aria-hidden="true"
+              />
+              <input
+                id="title-master-volume"
+                type="range"
+                min="0"
+                max="1"
+                step="0.01"
+                value={masterVolume}
+                onChange={(e) => onChangeMasterVolume(Number(e.target.value))}
+                className="horror-slider-input"
+              />
+            </div>
+            <span className="footer-val volume-pct">{volumePercent}%</span>
+          </div>
+        </footer>
       </div>
+
+      {showControls ? (
+        <div
+          className="controls-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Controls"
+          onClick={() => setShowControls(false)}
+        >
+          <div className="controls-drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="controls-header">
+              <span className="controls-title">FIELD CONTROLS</span>
+              <button
+                type="button"
+                className="controls-close-btn"
+                onClick={() => setShowControls(false)}
+              >
+                CLOSE [ESC]
+              </button>
+            </div>
+
+            <dl className="controls-list">
+              <div className="controls-row">
+                <dt>WASD</dt>
+                <dd>Move through the dark corridor</dd>
+              </div>
+              <div className="controls-row">
+                <dt>MOUSE / ARROWS</dt>
+                <dd>Look and aim flashlight beam</dd>
+              </div>
+              <div className="controls-row">
+                <dt>HOLD E</dt>
+                <dd>
+                  Restore 3 Circuit Breakers, then reach the North Airlock
+                </dd>
+              </div>
+              <div className="controls-row">
+                <dt>HOLD SPACE</dt>
+                <dd>
+                  Hold breath to stay silent. Break line of sight or duck into
+                  alcoves. Avoid rapid toggle spamming.
+                </dd>
+              </div>
+              <div className="controls-row">
+                <dt>M / B / T / F</dt>
+                <dd>Simulated Gasp / Blink / Voice / Flinch triggers</dd>
+              </div>
+              <div className="controls-row">
+                <dt>P / ESC</dt>
+                <dd>Pause simulation (once pointer lock is released)</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

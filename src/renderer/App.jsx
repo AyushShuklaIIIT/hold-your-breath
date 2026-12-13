@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { bioProviderManager } from '../bio/BioProviderManager.js';
 import { resetTransientBioState } from '../bio/bioState.js';
+import { titleAudio } from '../game/audio/TitleAudio.js';
 import { resetGameState } from '../game/gameState.js';
 import { CalibrationScreen } from './CalibrationScreen.jsx';
 import { HudOverlay } from './HudOverlay.jsx';
@@ -15,6 +16,22 @@ export function App() {
   const [isRunEnded, setIsRunEnded] = useState(false);
 
   const phaserControlsRef = useRef(null);
+  const masterVolumeRef = useRef(masterVolume);
+
+  useEffect(() => {
+    masterVolumeRef.current = masterVolume;
+    titleAudio.setMasterVolume(masterVolume);
+  }, [masterVolume]);
+
+  const isTitleScreen = screen === 'TITLE';
+
+  useEffect(() => {
+    if (isTitleScreen) {
+      titleAudio.start(masterVolumeRef.current);
+    } else {
+      titleAudio.stop();
+    }
+  }, [isTitleScreen]);
 
   const shouldRunProvider =
     screen === 'CALIBRATING' || (screen === 'PLAYING' && !isRunEnded);
@@ -45,6 +62,7 @@ export function App() {
   useEffect(() => {
     return () => {
       bioProviderManager.stop();
+      titleAudio.stop({ immediate: true });
     };
   }, []);
 

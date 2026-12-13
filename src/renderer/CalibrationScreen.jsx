@@ -16,7 +16,7 @@ export function CalibrationScreen({
   const [hintBanner, setHintBanner] = useState(
     isLive
       ? 'Initializing biometric calibration...'
-      : 'Previewing helmet visor calibration in Keyboard Mock Mode.',
+      : 'Visor calibration preview active.',
   );
 
   const pendingHintRef = useRef({ text: '', since: 0 });
@@ -46,7 +46,7 @@ export function CalibrationScreen({
         bioState.warningHint ||
         (isLive
           ? 'Center face and upper chest inside the guide.'
-          : 'Mock visor illumination active — press Space/B/M/T/F in-game or Enter Facility.');
+          : 'Visor illumination active. Press Space, B, M, T, or F in-game, or enter facility.');
 
       if (rawHint !== pendingHintRef.current.text) {
         pendingHintRef.current = { text: rawHint, since: now };
@@ -64,15 +64,15 @@ export function CalibrationScreen({
 
   return (
     <div className="screen-shell calibration-screen">
-      {/* Bright pale-blue visor illumination frame for low-light webcam face lighting */}
+      {/* Pale-blue visor illumination frame for low-light webcam face lighting */}
       <div className="calibration-visor-light" aria-hidden="true" />
 
-      <div className="screen-panel calibration-panel">
+      <div className="calibration-panel">
         <div className="screen-eyebrow">
-          HELMET VISOR ILLUMINATION &amp; BIOMETRIC ALIGNMENT
+          HELMET VISOR ILLUMINATION / BIOMETRIC ALIGNMENT
         </div>
         <h2 className="calib-heading">
-          {isLive ? 'LIVE BIOMETRIC CALIBRATION' : 'CALIBRATION PREVIEW (MOCK)'}
+          {isLive ? 'BIOMETRIC SENSOR CALIBRATION' : 'VISOR CALIBRATION'}
         </h2>
 
         <div className="calib-camera-stage">
@@ -87,8 +87,8 @@ export function CalibrationScreen({
           <div className="calib-camera-placeholder">
             <div className="calib-placeholder-label">
               {isLive
-                ? 'AWAITING WEBCAM STREAM (DAY 5 SMARTSPECTRA)'
-                : 'CAMERA FEED INACTIVE — MOCK KEYBOARD MODE'}
+                ? 'AWAITING CAMERA SIGNAL'
+                : 'CAMERA FEED INACTIVE: KEYBOARD INPUT'}
             </div>
           </div>
 
@@ -151,28 +151,35 @@ export function CalibrationScreen({
           </div>
         </div>
 
-        <div className="action-row">
+        <div className="calib-actions">
           <button
             type="button"
-            className="btn-primary"
+            className="horror-menu-item horror-menu-primary"
             disabled={!canEnter}
             onClick={onEnterFacility}
           >
-            {canEnter ? 'ENTER FACILITY' : 'LIVE CAMERA CONNECTS DAY 5'}
+            <span className="menu-marker" aria-hidden="true" />
+            <span>{canEnter ? 'ENTER FACILITY' : 'SENSOR UNAVAILABLE'}</span>
           </button>
 
           {isLive ? (
             <button
               type="button"
-              className="btn-secondary"
+              className="horror-menu-item"
               onClick={onSwitchToMock}
             >
-              SWITCH TO KEYBOARD MODE (0 CREDITS)
+              <span className="menu-marker" aria-hidden="true" />
+              <span>USE KEYBOARD INPUT</span>
             </button>
           ) : null}
 
-          <button type="button" className="btn-ghost" onClick={onBackToTitle}>
-            BACK TO TITLE
+          <button
+            type="button"
+            className="horror-menu-item"
+            onClick={onBackToTitle}
+          >
+            <span className="menu-marker" aria-hidden="true" />
+            <span>RETURN TO TITLE</span>
           </button>
         </div>
       </div>
