@@ -1,23 +1,190 @@
-import { useEffect } from 'react';
-import { MockBioProvider } from '../bio/MockBioProvider.js';
-import { PhaserGame } from './PhaserGame.jsx';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { bioProviderManager } from '../bio/BioProviderManager.js';
+import { resetTransientBioState } from '../bio/bioState.js';
+import { resetGameState } from '../game/gameState.js';
+import { CalibrationScreen } from './CalibrationScreen.jsx';
 import { HudOverlay } from './HudOverlay.jsx';
+import { PauseOverlay } from './PauseOverlay.jsx';
+import { PhaserGame } from './PhaserGame.jsx';
+import { TitleScreen } from './TitleScreen.jsx';
 
-/** Root game viewport hosting the Phaser 4 canvas, MockBioProvider, and 10 Hz HUD. */
 export function App() {
-  useEffect(() => {
-    const bioProvider = new MockBioProvider();
-    bioProvider.start();
+  const [screen, setScreen] = useState('TITLE');
+  const [bioMode, setBioMode] = useState('mock');
+  const [masterVolume, setMasterVolume] = useState(0.75);
+  const [isRunEnded, setIsRunEnded] = useState(false);
 
+  const phaserControlsRef = useRef(null);
+
+  const shouldRunProvider =
+    screen === 'CALIBRATING' || (screen === 'PLAYING' && !isRunEnded);
+
+  useEffect(() => {
+    let active = true;
+    const syncProvider = async () => {
+      try {
+        await bioProviderManager.setMode(bioMode);
+        if (!active) return;
+        if (shouldRunProvider) {
+          await bioProviderManager.start();
+        } else {
+          await bioProviderManager.stop();
+        }
+      } catch (err) {
+        if (!active) return;
+        console.warn('[App] Biometric provider transition failed:', err);
+        setBioMode('mock');
+      }
+    };
+    syncProvider();
     return () => {
-      bioProvider.stop();
+      active = false;
+    };
+  }, [bioMode, shouldRunProvider]);
+
+  useEffect(() => {
+    return () => {
+      bioProviderManager.stop();
     };
   }, []);
 
+  useEffect(() => {
+    if (screen !== 'PLAYING' && screen !== 'PAUSED') return undefined;
+
+    const handleKeyDown = (event) => {
+      if (event.repeat || isRunEnded) return;
+
+      if (event.code === 'KeyP') {
+        event.preventDefault();
+        if (screen === 'PLAYING') {
+          if (document.pointerLockElement) {
+            document.exitPointerLock();
+          }
+          setScreen('PAUSED');
+        } else {
+          setScreen('PLAYING');
+        }
+        return;
+      }
+
+      if (event.code === 'Escape') {
+        if (screen === 'PLAYING' && !document.pointerLockElement) {
+          event.preventDefault();
+          setScreen('PAUSED');
+        } else if (screen === 'PAUSED') {
+          event.preventDefault();
+          setScreen('PLAYING');
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [screen, isRunEnded]);
+
+  const handleRunEnded = useCallback(() => {
+    setIsRunEnded(true);
+  }, []);
+
+  const handleRunRestarted = useCallback(() => {
+    setIsRunEnded(false);
+  }, []);
+
+  const handleEnterFromTitle = useCallback(() => {
+    setIsRunEnded(false);
+    resetGameState();
+    resetTransientBioState();
+    setScreen(bioMode === 'live' ? 'CALIBRATING' : 'PLAYING');
+  }, [bioMode]);
+
+  const handlePreviewCalibration = useCallback(() => {
+    setScreen('CALIBRATING');
+  }, []);
+
+  const handleEnterFromCalibration = useCallback(() => {
+    setIsRunEnded(false);
+    resetGameState();
+    resetTransientBioState();
+    setScreen('PLAYING');
+  }, []);
+
+  const handleSwitchToMock = useCallback(() => {
+    setBioMode('mock');
+  }, []);
+
+  const handleBackToTitle = useCallback(() => {
+    setScreen('TITLE');
+  }, []);
+
+  const handleResume = useCallback(() => {
+    setScreen('PLAYING');
+  }, []);
+
+  const handleRestartRun = useCallback(() => {
+    setIsRunEnded(false);
+    phaserControlsRef.current?.resetRun();
+    setScreen('PLAYING');
+  }, []);
+
+  const handleQuitToTitle = useCallback(() => {
+    if (document.pointerLockElement) {
+      document.exitPointerLock();
+    }
+    setIsRunEnded(false);
+    resetGameState();
+    resetTransientBioState();
+    setScreen('TITLE');
+  }, []);
+
+  const showGame = screen === 'PLAYING' || screen === 'PAUSED';
+
   return (
     <main className="game-viewport">
-      <PhaserGame />
-      <HudOverlay />
+      {screen === 'TITLE' ? (
+        <TitleScreen
+          bioMode={bioMode}
+          onChangeBioMode={setBioMode}
+          masterVolume={masterVolume}
+          onChangeMasterVolume={setMasterVolume}
+          onEnterFacility={handleEnterFromTitle}
+          onPreviewCalibration={handlePreviewCalibration}
+        />
+      ) : null}
+
+      {screen === 'CALIBRATING' ? (
+        <CalibrationScreen
+          bioMode={bioMode}
+          onEnterFacility={handleEnterFromCalibration}
+          onSwitchToMock={handleSwitchToMock}
+          onBackToTitle={handleBackToTitle}
+        />
+      ) : null}
+
+      {showGame ? (
+        <>
+          <PhaserGame
+            masterVolume={masterVolume}
+            paused={screen === 'PAUSED'}
+            onRunEnded={handleRunEnded}
+            onRunRestarted={handleRunRestarted}
+            controlsRef={phaserControlsRef}
+          />
+          <HudOverlay paused={screen === 'PAUSED'} />
+        </>
+      ) : null}
+
+      {screen === 'PAUSED' ? (
+        <PauseOverlay
+          bioMode={bioMode}
+          masterVolume={masterVolume}
+          onChangeMasterVolume={setMasterVolume}
+          onResume={handleResume}
+          onRestartRun={handleRestartRun}
+          onQuitToTitle={handleQuitToTitle}
+        />
+      ) : null}
     </main>
   );
 }

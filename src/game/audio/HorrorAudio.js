@@ -13,7 +13,45 @@ export class HorrorAudio {
   #noiseBuffer = null;
   #heartbeatTimerMs = 0;
   #footstepTimerMs = 0;
+  #masterVolume = 0.75;
+  #paused = false;
   #destroyed = false;
+
+  setMasterVolume(volume) {
+    const clamped = Math.max(0, Math.min(1, Number(volume) || 0));
+    this.#masterVolume = clamped;
+    if (this.#destroyed || !this.#ctx || !this.#masterGain) return;
+
+    const now = this.#ctx.currentTime;
+    const targetGain = this.#paused ? 0 : this.#masterVolume * 0.85;
+    this.#masterGain.gain.setTargetAtTime(targetGain, now, 0.03);
+  }
+
+  setPaused(paused) {
+    this.#paused = Boolean(paused);
+    if (this.#destroyed || !this.#ctx) return;
+
+    const now = this.#ctx.currentTime;
+    if (this.#paused) {
+      if (this.#masterGain) {
+        this.#masterGain.gain.setTargetAtTime(0, now, 0.02);
+      }
+      if (this.#ctx.state === 'running') {
+        this.#ctx.suspend().catch(() => {});
+      }
+    } else {
+      if (this.#ctx.state === 'suspended') {
+        this.#ctx.resume().catch(() => {});
+      }
+      if (this.#masterGain) {
+        this.#masterGain.gain.setTargetAtTime(
+          this.#masterVolume * 0.85,
+          now,
+          0.03,
+        );
+      }
+    }
+  }
 
   unlock() {
     if (this.#destroyed) return;
@@ -24,7 +62,9 @@ export class HorrorAudio {
 
       this.#ctx = new AudioCtx();
       this.#masterGain = this.#ctx.createGain();
-      this.#masterGain.gain.value = 0.65;
+      this.#masterGain.gain.value = this.#paused
+        ? 0
+        : this.#masterVolume * 0.85;
       this.#masterGain.connect(this.#ctx.destination);
 
       this.#visorFilter = this.#ctx.createBiquadFilter();
@@ -37,7 +77,7 @@ export class HorrorAudio {
       this.#noiseBuffer = this.#createNoiseBuffer(1.0);
     }
 
-    if (this.#ctx.state === 'suspended') {
+    if (!this.#paused && this.#ctx.state === 'suspended') {
       this.#ctx.resume().catch(() => {});
     }
   }
@@ -46,10 +86,18 @@ export class HorrorAudio {
   reset() {
     this.#heartbeatTimerMs = 0;
     this.#footstepTimerMs = 0;
+    this.#paused = false;
     if (this.#destroyed || !this.#ctx || !this.#visorFilter) return;
 
     const now = this.#ctx.currentTime;
     this.#visorFilter.frequency.setTargetAtTime(8500, now, 0.05);
+    if (this.#masterGain) {
+      this.#masterGain.gain.setTargetAtTime(
+        this.#masterVolume * 0.85,
+        now,
+        0.03,
+      );
+    }
     if (this.#ctx.state === 'suspended') {
       this.#ctx.resume().catch(() => {});
     }
@@ -59,7 +107,14 @@ export class HorrorAudio {
     deltaMs,
     { isHoldingBreath, pulseBpm, stalkerDistance, stalkerMoving, stalkerState },
   ) {
-    if (this.#destroyed || !this.#ctx || this.#ctx.state !== 'running') return;
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
 
     const now = this.#ctx.currentTime;
     const targetCutoff = isHoldingBreath ? 360 : 8500;

@@ -195,6 +195,10 @@ export class PlayScene extends Phaser.Scene {
 
     this.#ensureProceduralTextures();
     this.horrorAudio = new HorrorAudio();
+    const initialVolume = this.registry.get('masterVolume');
+    this.horrorAudio.setMasterVolume(
+      typeof initialVolume === 'number' ? initialVolume : 0.75,
+    );
 
     if (this.hasWebGL) {
       this.#createWorld3D(width, height);
@@ -245,7 +249,7 @@ export class PlayScene extends Phaser.Scene {
   }
 
   update(time, delta) {
-    if (!this.hasWebGL || !this.world || !this.keys) return;
+    if (!this.hasWebGL || !this.world || !this.keys || gameState.paused) return;
 
     const dt = Math.min(delta, 50) * 0.001;
 
@@ -327,6 +331,22 @@ export class PlayScene extends Phaser.Scene {
   }
 
   /** Reset player, Stalker, breakers, exit door, overlays, filters, and audio in-place. */
+  setMasterVolume(volume) {
+    this.horrorAudio?.setMasterVolume(volume);
+  }
+
+  setPaused(paused) {
+    const nextPaused = Boolean(paused);
+    gameState.paused = nextPaused;
+    this.horrorAudio?.setPaused(nextPaused);
+    if (nextPaused) {
+      this.input.keyboard?.resetKeys();
+      if (this.input.mouse && this.input.mouse.locked) {
+        this.input.mouse.releasePointerLock();
+      }
+    }
+  }
+
   resetRun() {
     if (!this.world) return;
 
@@ -335,6 +355,7 @@ export class PlayScene extends Phaser.Scene {
     gameState.pointerLocked = wasLocked;
     gameState.breakersTotal = this.breakers.length;
     resetTransientBioState();
+    this.input.keyboard?.resetKeys();
 
     this.yaw = 0;
     this.pitch = 0;
@@ -418,7 +439,9 @@ export class PlayScene extends Phaser.Scene {
       this.blurFilter.setActive(false);
     }
 
+    this.horrorAudio?.setPaused(false);
     this.horrorAudio?.reset();
+    this.game?.events?.emit('run-restarted');
   }
 
   #createWorld3D(width, height) {
@@ -1432,6 +1455,7 @@ export class PlayScene extends Phaser.Scene {
     if (this.input.mouse && this.input.mouse.locked) {
       this.input.mouse.releasePointerLock();
     }
+    this.game?.events?.emit('run-ended');
   }
 
   #triggerEscaped() {
@@ -1443,6 +1467,7 @@ export class PlayScene extends Phaser.Scene {
     if (this.input.mouse && this.input.mouse.locked) {
       this.input.mouse.releasePointerLock();
     }
+    this.game?.events?.emit('run-ended');
   }
 
   #unlockAudio() {
@@ -1450,6 +1475,7 @@ export class PlayScene extends Phaser.Scene {
   }
 
   #onPointerUp() {
+    if (gameState.paused) return;
     this.#unlockAudio();
     if (gameState.caught || gameState.escaped) return;
     if (this.input.mouse && !this.input.mouse.locked) {
@@ -1458,7 +1484,13 @@ export class PlayScene extends Phaser.Scene {
   }
 
   #onPointerMove(pointer) {
-    if (gameState.caught || gameState.escaped || !this.hasWebGL) return;
+    if (
+      gameState.paused ||
+      gameState.caught ||
+      gameState.escaped ||
+      !this.hasWebGL
+    )
+      return;
 
     if (pointer.locked) {
       this.yaw -= pointer.movementX * MOUSE_SENSITIVITY;

@@ -78,7 +78,7 @@ function formatSurvivalTime(seconds) {
 /**
  * Diegetic helmet-visor HUD overlay polling bioState and gameState at 10 Hz.
  */
-export function HudOverlay() {
+export function HudOverlay({ paused = false }) {
   const [hud, setHud] = useState(readHudSnapshot);
 
   useEffect(() => {
@@ -193,7 +193,7 @@ export function HudOverlay() {
       </div>
 
       <div className="visor-mid-stack">
-        {!endScreenActive && hud.interactPrompt ? (
+        {!paused && !endScreenActive && hud.interactPrompt ? (
           <div className="visor-interact-box">
             <div className="visor-interact-text">{hud.interactPrompt}</div>
             {hud.interactProgress > 0 ? (
@@ -209,7 +209,7 @@ export function HudOverlay() {
           </div>
         ) : null}
 
-        {!endScreenActive && !hud.pointerLocked ? (
+        {!paused && !endScreenActive && !hud.pointerLocked ? (
           <div className="visor-lock-prompt">
             Click to Lock Mouse / ESC to Release
           </div>
@@ -240,6 +240,7 @@ export function HudOverlay() {
         <span>Mouse / ←·→ Look</span>
         <span>Hold Space: Hold Breath</span>
         <span>Hold E: Breaker</span>
+        <span>P Pause</span>
         <span>M Gasp · B Blink · T Talk · F Flinch</span>
       </div>
     </div>

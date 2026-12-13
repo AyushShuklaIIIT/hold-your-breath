@@ -11,6 +11,7 @@ export const gameState = {
   isHiding: false,
   heardAlert: false,
   raggedBreathAlert: false,
+  paused: false,
   caught: false,
   breakersDone: 0,
   breakersTotal: 3,
@@ -34,6 +35,7 @@ export function resetGameState() {
   gameState.isHiding = false;
   gameState.heardAlert = false;
   gameState.raggedBreathAlert = false;
+  gameState.paused = false;
   gameState.caught = false;
   gameState.breakersDone = 0;
   gameState.breakersTotal = 3;
