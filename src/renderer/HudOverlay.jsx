@@ -19,7 +19,18 @@ function readHudSnapshot() {
     forcedGaspActive: gameState.forcedGaspActive,
     isHiding: gameState.isHiding,
     heardAlert: gameState.heardAlert,
+    raggedBreathAlert: gameState.raggedBreathAlert,
     caught: gameState.caught,
+    breakersDone: gameState.breakersDone,
+    breakersTotal: gameState.breakersTotal,
+    exitUnlocked: gameState.exitUnlocked,
+    escaped: gameState.escaped,
+    elapsedSeconds: Number(gameState.elapsedSeconds.toFixed(1)),
+    interactPrompt: gameState.interactPrompt,
+    interactProgress: Number(gameState.interactProgress.toFixed(2)),
+    compassAngleDeg: gameState.compassAngleDeg,
+    compassLabel: gameState.compassLabel,
+    compassDist: gameState.compassDist,
   };
 }
 
@@ -38,8 +49,30 @@ function isSameSnapshot(a, b) {
     a.forcedGaspActive === b.forcedGaspActive &&
     a.isHiding === b.isHiding &&
     a.heardAlert === b.heardAlert &&
-    a.caught === b.caught
+    a.raggedBreathAlert === b.raggedBreathAlert &&
+    a.caught === b.caught &&
+    a.breakersDone === b.breakersDone &&
+    a.breakersTotal === b.breakersTotal &&
+    a.exitUnlocked === b.exitUnlocked &&
+    a.escaped === b.escaped &&
+    a.elapsedSeconds === b.elapsedSeconds &&
+    a.interactPrompt === b.interactPrompt &&
+    a.interactProgress === b.interactProgress &&
+    a.compassAngleDeg === b.compassAngleDeg &&
+    a.compassLabel === b.compassLabel &&
+    a.compassDist === b.compassDist
   );
+}
+
+function formatSurvivalTime(seconds) {
+  const totalTenths = Math.max(0, Math.round(seconds * 10));
+  const mins = Math.floor(totalTenths / 600);
+  const remTenths = totalTenths % 600;
+  const secs = Math.floor(remTenths / 10)
+    .toString()
+    .padStart(2, '0');
+  const tenth = remTenths % 10;
+  return `${mins}:${secs}.${tenth}`;
 }
 
 /**
@@ -61,19 +94,25 @@ export function HudOverlay() {
 
   const isLowOxygen = hud.oxygen < 30;
   const isGasping = hud.forcedGaspActive || hud.breathMotion >= 0.85;
-  const isSilentHold = hud.isHoldingBreath && !hud.forcedGaspActive;
+  const isSilentHold =
+    hud.isHoldingBreath && !hud.forcedGaspActive && !hud.raggedBreathAlert;
   const isHeard =
-    !isSilentHold && (hud.heardAlert || hud.stalkerState === 'CHASE');
+    hud.raggedBreathAlert ||
+    (!isSilentHold && (hud.heardAlert || hud.stalkerState === 'CHASE'));
 
-  const breathTag = isSilentHold
-    ? 'HOLDING BREATH — SILENT'
-    : isHeard
-      ? 'IT HEARD YOU'
-      : isGasping
-        ? 'AUDIBLE GASP'
-        : hud.isHiding
-          ? 'ALCOVE COVER'
-          : 'BREATHING';
+  const breathTag = hud.raggedBreathAlert
+    ? 'RAGGED BREATH — IT HEARD YOU'
+    : isSilentHold
+      ? 'HOLDING BREATH — SILENT'
+      : isHeard
+        ? 'IT HEARD YOU'
+        : isGasping
+          ? 'AUDIBLE GASP'
+          : hud.isHiding
+            ? 'ALCOVE COVER'
+            : 'BREATHING';
+
+  const endScreenActive = hud.caught || hud.escaped;
 
   return (
     <div className={`visor-hud ${isLowOxygen ? 'visor-low-o2' : ''}`}>
@@ -123,17 +162,59 @@ export function HudOverlay() {
           </div>
         </div>
 
+        <div className="visor-center-stack">
+          <div className="visor-compass">
+            <span
+              className={`compass-arrow ${hud.exitUnlocked ? 'text-ready' : ''}`}
+              style={{ transform: `rotate(${hud.compassAngleDeg}deg)` }}
+              aria-hidden="true"
+            >
+              ▲
+            </span>
+            <span
+              className={`compass-target ${hud.exitUnlocked ? 'text-ready' : ''}`}
+            >
+              {hud.compassLabel} · {hud.compassDist}m
+            </span>
+          </div>
+          <div
+            className={`visor-objective ${hud.exitUnlocked ? 'objective-unlocked' : ''}`}
+          >
+            {hud.exitUnlocked
+              ? 'AIRLOCK UNLOCKED — REACH NORTH EXIT'
+              : `POWER RESTORED: ${hud.breakersDone} / ${hud.breakersTotal}`}
+          </div>
+        </div>
+
         <div className="visor-vitals-block">
           <span className="visor-mode-pill">{hud.mode.toUpperCase()}</span>
           <span className="visor-bpm">{hud.pulseBpm} BPM</span>
         </div>
       </div>
 
-      {!hud.pointerLocked && !hud.caught ? (
-        <div className="visor-lock-prompt">
-          Click to Lock Mouse / ESC to Release
-        </div>
-      ) : null}
+      <div className="visor-mid-stack">
+        {!endScreenActive && hud.interactPrompt ? (
+          <div className="visor-interact-box">
+            <div className="visor-interact-text">{hud.interactPrompt}</div>
+            {hud.interactProgress > 0 ? (
+              <div className="visor-interact-track">
+                <div
+                  className="visor-interact-fill"
+                  style={{
+                    width: `${Math.round(hud.interactProgress * 100)}%`,
+                  }}
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {!endScreenActive && !hud.pointerLocked ? (
+          <div className="visor-lock-prompt">
+            Click to Lock Mouse / ESC to Release
+          </div>
+        ) : null}
+      </div>
 
       {hud.caught ? (
         <div className="caught-overlay" role="alert">
@@ -143,10 +224,22 @@ export function HudOverlay() {
         </div>
       ) : null}
 
+      {hud.escaped ? (
+        <div className="escaped-overlay" role="status">
+          <div className="escaped-title">ESCAPED</div>
+          <div className="escaped-sub">POWER RESTORED — AIRLOCK SEALED</div>
+          <div className="escaped-time">
+            SURVIVAL TIME: {formatSurvivalTime(hud.elapsedSeconds)}
+          </div>
+          <div className="escaped-retry">Press R to Play Again</div>
+        </div>
+      ) : null}
+
       <div className="visor-bottom-hints">
         <span>WASD Move</span>
-        <span>Mouse / Q·E Look</span>
+        <span>Mouse / ←·→ Look</span>
         <span>Hold Space: Hold Breath</span>
+        <span>Hold E: Breaker</span>
         <span>M Gasp · B Blink · T Talk · F Flinch</span>
       </div>
     </div>

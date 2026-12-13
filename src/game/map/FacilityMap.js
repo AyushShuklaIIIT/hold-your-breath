@@ -2,41 +2,46 @@ export const CELL_SIZE = 2.0;
 export const WALL_HEIGHT = 3.2;
 
 /**
- * 15x15 abandoned-facility grid:
+ * 18x18 multi-wing abandoned-facility grid:
  * '#' = concrete wall, 'M' = dark metal alcove wall, 'A' = hiding alcove floor,
- * '.' = walkable corridor/chamber, 'P' = player spawn, 'S' = stalker spawn.
+ * 'B' = circuit breaker station, 'X' = exit airlock, '.' = walkable corridor/hub,
+ * 'P' = player spawn, 'S' = stalker spawn.
  */
 export const FACILITY_GRID = [
-  '###############',
-  '#.....MAM.....#',
-  '#..S..M.M.....#',
-  '#.............#',
-  '#.#..#...#..#.#',
-  '#.#.........#.#',
-  '#M...........M#',
-  '#A...........A#',
-  '#M...........M#',
-  '#.#.........#.#',
-  '#.#..#...#..#.#',
-  '#.............#',
-  '#..#.......#..#',
-  '#......P......#',
-  '###############',
+  '##################',
+  '#....MAM..X..MAM.#',
+  '#....M.M.....M.M.#',
+  '#..#..........S..#',
+  '#B.#..#....#..#..#',
+  '#................#',
+  '#..#..#....#..#..#',
+  '#M..............M#',
+  '#A....#....#....A#',
+  '#M..............M#',
+  '#..#..#....#..#..#',
+  '#................#',
+  '#..#....##....#..#',
+  '#....#.......#..B#',
+  '#.#B.............#',
+  '#.......P........#',
+  '#...MAM.....MAM..#',
+  '##################',
 ];
 
 export const GRID_ROWS = FACILITY_GRID.length;
 export const GRID_COLS = FACILITY_GRID[0].length;
 export const WORLD_WIDTH = GRID_COLS * CELL_SIZE;
 export const WORLD_DEPTH = GRID_ROWS * CELL_SIZE;
+export const TOTAL_CELLS = GRID_ROWS * GRID_COLS;
 
 const HALF_COL = (GRID_COLS - 1) * 0.5;
 const HALF_ROW = (GRID_ROWS - 1) * 0.5;
-const TOTAL_CELLS = GRID_ROWS * GRID_COLS;
 
 // Pre-allocated BFS buffers so Stalker pathfinding allocates zero objects per frame.
 const bfsQueue = new Int16Array(TOTAL_CELLS);
 const bfsParent = new Int16Array(TOTAL_CELLS);
 const bfsVisited = new Uint8Array(TOTAL_CELLS);
+const bfsReverse = new Int16Array(TOTAL_CELLS);
 const DIRS = [
   [1, 0],
   [-1, 0],
@@ -84,125 +89,175 @@ export function findSpawnPoint(marker) {
       }
     }
   }
-  return { x: 0, z: 0, col: 7, row: 7 };
+  return { x: 0, z: 0, col: 8, row: 8 };
 }
 
-export function createPatrolWaypoints() {
-  return [
-    { x: cellToWorldX(3), z: cellToWorldZ(3) },
-    { x: cellToWorldX(11), z: cellToWorldZ(3) },
-    { x: cellToWorldX(11), z: cellToWorldZ(11) },
-    { x: cellToWorldX(3), z: cellToWorldZ(11) },
-  ];
+/**
+ * Finds all 3 Circuit Breaker cells ('B') and the wall face each box mounts onto.
+ */
+export function createBreakerConfigs() {
+  const list = [];
+  for (let row = 0; row < GRID_ROWS; row += 1) {
+    for (let col = 0; col < GRID_COLS; col += 1) {
+      if (FACILITY_GRID[row][col] !== 'B') continue;
+
+      let wallDx = 0;
+      let wallDz = -1;
+      for (let i = 0; i < DIRS.length; i += 1) {
+        const dc = DIRS[i][0];
+        const dr = DIRS[i][1];
+        if (isSolidCell(col + dc, row + dr)) {
+          wallDx = dc;
+          wallDz = dr;
+          break;
+        }
+      }
+
+      list.push({
+        id: list.length + 1,
+        col,
+        row,
+        x: cellToWorldX(col),
+        z: cellToWorldZ(row),
+        wallDx,
+        wallDz,
+      });
+    }
+  }
+  return list;
+}
+
+export function findExitDoorConfig() {
+  const spawn = findSpawnPoint('X');
+  let wallDx = 0;
+  let wallDz = -1;
+  for (let i = 0; i < DIRS.length; i += 1) {
+    const dc = DIRS[i][0];
+    const dr = DIRS[i][1];
+    if (isSolidCell(spawn.col + dc, spawn.row + dr)) {
+      wallDx = dc;
+      wallDz = dr;
+      break;
+    }
+  }
+  return { ...spawn, wallDx, wallDz };
+}
+
+export function createAlcoveLightCoords() {
+  const alcoves = [];
+  for (let row = 0; row < GRID_ROWS; row += 1) {
+    for (let col = 0; col < GRID_COLS; col += 1) {
+      if (FACILITY_GRID[row][col] !== 'A') continue;
+      // Find doorway direction so warning decal sits right outside the alcove entrance.
+      let doorDx = 0;
+      let doorDz = 0;
+      for (let i = 0; i < DIRS.length; i += 1) {
+        const dc = DIRS[i][0];
+        const dr = DIRS[i][1];
+        if (!isSolidCell(col + dc, row + dr)) {
+          doorDx = dc;
+          doorDz = dr;
+          break;
+        }
+      }
+      alcoves.push({
+        col,
+        row,
+        x: cellToWorldX(col),
+        z: cellToWorldZ(row),
+        doorX: cellToWorldX(col + doorDx),
+        doorZ: cellToWorldZ(row + doorDz),
+        doorHorizontal: doorDx !== 0,
+      });
+    }
+  }
+  return alcoves;
 }
 
 export function createCorridorLightCoords() {
   return [
-    { x: cellToWorldX(3), z: cellToWorldZ(3), color: 0x883322 },
-    { x: cellToWorldX(11), z: cellToWorldZ(3), color: 0x557788 },
-    { x: cellToWorldX(3), z: cellToWorldZ(11), color: 0x557788 },
-    { x: cellToWorldX(11), z: cellToWorldZ(11), color: 0x883322 },
+    { x: cellToWorldX(4), z: cellToWorldZ(5), color: 0x883322 },
+    { x: cellToWorldX(13), z: cellToWorldZ(5), color: 0x557788 },
+    { x: cellToWorldX(8), z: cellToWorldZ(8), color: 0x557788 },
+    { x: cellToWorldX(4), z: cellToWorldZ(11), color: 0x557788 },
+    { x: cellToWorldX(13), z: cellToWorldZ(11), color: 0x883322 },
+  ];
+}
+
+export function createRoamNodes() {
+  return [
+    { col: 2, row: 2, x: cellToWorldX(2), z: cellToWorldZ(2) },
+    { col: 8, row: 2, x: cellToWorldX(8), z: cellToWorldZ(2) },
+    { col: 14, row: 2, x: cellToWorldX(14), z: cellToWorldZ(2) },
+    { col: 4, row: 5, x: cellToWorldX(4), z: cellToWorldZ(5) },
+    { col: 13, row: 5, x: cellToWorldX(13), z: cellToWorldZ(5) },
+    { col: 8, row: 7, x: cellToWorldX(8), z: cellToWorldZ(7) },
+    { col: 4, row: 11, x: cellToWorldX(4), z: cellToWorldZ(11) },
+    { col: 13, row: 11, x: cellToWorldX(13), z: cellToWorldZ(11) },
+    { col: 4, row: 14, x: cellToWorldX(4), z: cellToWorldZ(14) },
+    { col: 15, row: 14, x: cellToWorldX(15), z: cellToWorldZ(14) },
   ];
 }
 
 /**
- * Resolves a horizontal circle against surrounding solid grid cell AABBs.
- * Mutates and returns `out` to avoid per-frame allocations.
+ * Picks a dynamic roam node index, avoiding `lastIdx` and biasing toward
+ * the player's half of the facility so tailing the Stalker forever is risky.
  */
-export function resolveCircleGridCollision(x, z, radius, out) {
-  let rx = x;
-  let rz = z;
-  const centerCol = worldToCol(rx);
-  const centerRow = worldToRow(rz);
-  const halfCell = CELL_SIZE * 0.5;
+export function pickRoamTargetIndex(
+  nodes,
+  stalkerX,
+  stalkerZ,
+  playerX,
+  playerZ,
+  lastIdx,
+) {
+  let bestIdx = 0;
+  let bestScore = -Infinity;
 
-  for (let dr = -1; dr <= 1; dr += 1) {
-    for (let dc = -1; dc <= 1; dc += 1) {
-      const col = centerCol + dc;
-      const row = centerRow + dr;
-      if (!isSolidCell(col, row)) continue;
+  for (let i = 0; i < nodes.length; i += 1) {
+    if (i === lastIdx) continue;
+    const node = nodes[i];
+    const dStalker = Math.hypot(node.x - stalkerX, node.z - stalkerZ);
+    if (dStalker < 5.0) continue;
 
-      const cx = cellToWorldX(col);
-      const cz = cellToWorldZ(row);
-      const minX = cx - halfCell;
-      const maxX = cx + halfCell;
-      const minZ = cz - halfCell;
-      const maxZ = cz + halfCell;
-
-      const closestX = rx < minX ? minX : rx > maxX ? maxX : rx;
-      const closestZ = rz < minZ ? minZ : rz > maxZ ? maxZ : rz;
-      const dx = rx - closestX;
-      const dz = rz - closestZ;
-      const distSq = dx * dx + dz * dz;
-
-      if (distSq < radius * radius) {
-        if (distSq > 1e-8) {
-          const dist = Math.sqrt(distSq);
-          const overlap = radius - dist;
-          rx += (dx / dist) * overlap;
-          rz += (dz / dist) * overlap;
-        } else {
-          // Circle center fell inside cell: push out along nearest edge.
-          const pushLeft = rx - minX;
-          const pushRight = maxX - rx;
-          const pushTop = rz - minZ;
-          const pushBottom = maxZ - rz;
-          const minPush = Math.min(pushLeft, pushRight, pushTop, pushBottom);
-          if (minPush === pushLeft) rx = minX - radius;
-          else if (minPush === pushRight) rx = maxX + radius;
-          else if (minPush === pushTop) rz = minZ - radius;
-          else rz = maxZ + radius;
-        }
-      }
+    const dPlayer = Math.hypot(node.x - playerX, node.z - playerZ);
+    // Soft bias toward nodes in the player's general half (4m..18m from player) plus random jitter.
+    const playerBias = Math.max(0, 18 - Math.abs(dPlayer - 9)) * 0.45;
+    const score = playerBias + Math.random() * 7.5;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
     }
   }
 
-  out.x = rx;
-  out.z = rz;
-  return out;
+  return bestIdx;
 }
 
 /**
- * Checks whether the straight 2D line segment between two world positions is unobstructed by walls.
+ * Pre-allocates a reusable path buffer for zero-allocation BFS calls in update().
  */
-export function hasLineOfSight(ax, az, bx, bz) {
-  const dx = bx - ax;
-  const dz = bz - az;
-  const dist = Math.sqrt(dx * dx + dz * dz);
-  if (dist < 0.05) return true;
-
-  const steps = Math.ceil(dist / (CELL_SIZE * 0.25));
-  for (let i = 1; i < steps; i += 1) {
-    const t = i / steps;
-    const sx = ax + dx * t;
-    const sz = az + dz * t;
-    if (isSolidCell(worldToCol(sx), worldToRow(sz))) {
-      return false;
-    }
-  }
-  return true;
+export function createPathBuffer() {
+  const cells = Array.from({ length: TOTAL_CELLS }, () => ({
+    col: 0,
+    row: 0,
+    x: 0,
+    z: 0,
+  }));
+  return { cells, length: 0 };
 }
 
 /**
- * Zero-allocation BFS over the 15x15 facility grid. Writes the next target cell center
- * along the shortest walkable path from (fromX, fromZ) toward (toX, toZ) into `out`.
+ * Zero-allocation grid BFS pathfinder. Writes sequential walkable cells from
+ * (startCol, startRow) to (goalCol, goalRow) into `outPath` and returns path length.
  */
-export function findNextStepToward(fromX, fromZ, toX, toZ, out) {
-  const startCol = worldToCol(fromX);
-  const startRow = worldToRow(fromZ);
-  const goalCol = worldToCol(toX);
-  const goalRow = worldToRow(toZ);
+export function findPath(startCol, startRow, goalCol, goalRow, outPath) {
+  outPath.length = 0;
 
   if (startCol === goalCol && startRow === goalRow) {
-    out.x = toX;
-    out.z = toZ;
-    return out;
+    return 0;
   }
-
-  if (isSolidCell(goalCol, goalRow) || isSolidCell(startCol, startRow)) {
-    out.x = toX;
-    out.z = toZ;
-    return out;
+  if (isSolidCell(startCol, startRow) || isSolidCell(goalCol, goalRow)) {
+    return 0;
   }
 
   bfsVisited.fill(0);
@@ -244,20 +299,104 @@ export function findNextStepToward(fromX, fromZ, toX, toZ, out) {
   }
 
   if (!found) {
-    out.x = toX;
-    out.z = toZ;
-    return out;
+    return 0;
   }
 
-  // Walk back from goal to find the immediate neighbor of startIdx.
+  let revLen = 0;
   let stepIdx = goalIdx;
-  while (bfsParent[stepIdx] !== -1 && bfsParent[stepIdx] !== startIdx) {
+  while (stepIdx !== -1 && stepIdx !== startIdx) {
+    bfsReverse[revLen] = stepIdx;
+    revLen += 1;
     stepIdx = bfsParent[stepIdx];
   }
 
-  const stepRow = (stepIdx / GRID_COLS) | 0;
-  const stepCol = stepIdx % GRID_COLS;
-  out.x = cellToWorldX(stepCol);
-  out.z = cellToWorldZ(stepRow);
+  for (let i = 0; i < revLen; i += 1) {
+    const cellIdx = bfsReverse[revLen - 1 - i];
+    const row = (cellIdx / GRID_COLS) | 0;
+    const col = cellIdx % GRID_COLS;
+    const slot = outPath.cells[i];
+    slot.col = col;
+    slot.row = row;
+    slot.x = cellToWorldX(col);
+    slot.z = cellToWorldZ(row);
+  }
+  outPath.length = revLen;
+  return revLen;
+}
+
+/**
+ * Resolves a horizontal circle against surrounding solid grid cell AABBs.
+ * Mutates and returns `out` to avoid per-frame allocations.
+ */
+export function resolveCircleGridCollision(x, z, radius, out) {
+  let rx = x;
+  let rz = z;
+  const centerCol = worldToCol(rx);
+  const centerRow = worldToRow(rz);
+  const halfCell = CELL_SIZE * 0.5;
+
+  for (let dr = -1; dr <= 1; dr += 1) {
+    for (let dc = -1; dc <= 1; dc += 1) {
+      const col = centerCol + dc;
+      const row = centerRow + dr;
+      if (!isSolidCell(col, row)) continue;
+
+      const cx = cellToWorldX(col);
+      const cz = cellToWorldZ(row);
+      const minX = cx - halfCell;
+      const maxX = cx + halfCell;
+      const minZ = cz - halfCell;
+      const maxZ = cz + halfCell;
+
+      const closestX = rx < minX ? minX : rx > maxX ? maxX : rx;
+      const closestZ = rz < minZ ? minZ : rz > maxZ ? maxZ : rz;
+      const dx = rx - closestX;
+      const dz = rz - closestZ;
+      const distSq = dx * dx + dz * dz;
+
+      if (distSq < radius * radius) {
+        if (distSq > 1e-8) {
+          const dist = Math.sqrt(distSq);
+          const overlap = radius - dist;
+          rx += (dx / dist) * overlap;
+          rz += (dz / dist) * overlap;
+        } else {
+          const pushLeft = rx - minX;
+          const pushRight = maxX - rx;
+          const pushTop = rz - minZ;
+          const pushBottom = maxZ - rz;
+          const minPush = Math.min(pushLeft, pushRight, pushTop, pushBottom);
+          if (minPush === pushLeft) rx = minX - radius;
+          else if (minPush === pushRight) rx = maxX + radius;
+          else if (minPush === pushTop) rz = minZ - radius;
+          else rz = maxZ + radius;
+        }
+      }
+    }
+  }
+
+  out.x = rx;
+  out.z = rz;
   return out;
+}
+
+/**
+ * Checks whether the straight 2D line segment between two world positions is unobstructed by walls.
+ */
+export function hasLineOfSight(ax, az, bx, bz) {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const dist = Math.sqrt(dx * dx + dz * dz);
+  if (dist < 0.05) return true;
+
+  const steps = Math.ceil(dist / (CELL_SIZE * 0.25));
+  for (let i = 1; i < steps; i += 1) {
+    const t = i / steps;
+    const sx = ax + dx * t;
+    const sz = az + dz * t;
+    if (isSolidCell(worldToCol(sx), worldToRow(sz))) {
+      return false;
+    }
+  }
+  return true;
 }

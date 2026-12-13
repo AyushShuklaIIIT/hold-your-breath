@@ -10,7 +10,18 @@ export const gameState = {
   forcedGaspActive: false,
   isHiding: false,
   heardAlert: false,
+  raggedBreathAlert: false,
   caught: false,
+  breakersDone: 0,
+  breakersTotal: 3,
+  exitUnlocked: false,
+  escaped: false,
+  elapsedSeconds: 0,
+  interactPrompt: '',
+  interactProgress: 0,
+  compassAngleDeg: 0,
+  compassLabel: 'BREAKER',
+  compassDist: 0,
 };
 
 /** Reset gameplay telemetry to start-of-run defaults. */
@@ -22,5 +33,16 @@ export function resetGameState() {
   gameState.forcedGaspActive = false;
   gameState.isHiding = false;
   gameState.heardAlert = false;
+  gameState.raggedBreathAlert = false;
   gameState.caught = false;
+  gameState.breakersDone = 0;
+  gameState.breakersTotal = 3;
+  gameState.exitUnlocked = false;
+  gameState.escaped = false;
+  gameState.elapsedSeconds = 0;
+  gameState.interactPrompt = '';
+  gameState.interactProgress = 0;
+  gameState.compassAngleDeg = 0;
+  gameState.compassLabel = 'BREAKER';
+  gameState.compassDist = 0;
 }

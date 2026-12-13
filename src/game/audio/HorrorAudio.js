@@ -79,17 +79,19 @@ export class HorrorAudio {
     }
 
     // Stalker heavy footsteps scale with state and proximity.
-    if (stalkerMoving && stalkerDistance < 18) {
+    if (stalkerMoving && stalkerDistance < 20) {
       const stepIntervalMs =
         stalkerState === 'CHASE'
-          ? 360
+          ? 340
           : stalkerState === 'INVESTIGATE'
-            ? 540
-            : 720;
+            ? 520
+            : stalkerState === 'SEARCH'
+              ? 680
+              : 740;
       this.#footstepTimerMs += deltaMs;
       if (this.#footstepTimerMs >= stepIntervalMs) {
         this.#footstepTimerMs %= stepIntervalMs;
-        this.playFootstep(1 - stalkerDistance / 18);
+        this.playFootstep(1 - stalkerDistance / 20);
       }
     } else {
       this.#footstepTimerMs = 0;
@@ -203,6 +205,79 @@ export class HorrorAudio {
       gain.connect(this.#masterGain);
       osc.start(now);
       osc.stop(now + 0.72);
+    }
+  }
+
+  /** Loud mechanical breaker throw + electrical surge clank. */
+  playBreakerClank() {
+    if (this.#destroyed || !this.#ctx || this.#ctx.state !== 'running') return;
+
+    const now = this.#ctx.currentTime;
+
+    const clank = this.#ctx.createOscillator();
+    const clankGain = this.#ctx.createGain();
+    clank.type = 'square';
+    clank.frequency.setValueAtTime(195, now);
+    clank.frequency.exponentialRampToValueAtTime(58, now + 0.16);
+    clankGain.gain.setValueAtTime(0.001, now);
+    clankGain.gain.linearRampToValueAtTime(0.32, now + 0.008);
+    clankGain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    clank.connect(clankGain);
+    clankGain.connect(this.#masterGain);
+    clank.start(now);
+    clank.stop(now + 0.22);
+
+    const hum = this.#ctx.createOscillator();
+    const humGain = this.#ctx.createGain();
+    hum.type = 'sawtooth';
+    hum.frequency.setValueAtTime(110, now + 0.06);
+    hum.frequency.exponentialRampToValueAtTime(220, now + 0.45);
+    humGain.gain.setValueAtTime(0.001, now + 0.06);
+    humGain.gain.linearRampToValueAtTime(0.16, now + 0.14);
+    humGain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+    hum.connect(humGain);
+    humGain.connect(this.#masterGain);
+    hum.start(now + 0.06);
+    hum.stop(now + 0.57);
+
+    if (this.#noiseBuffer) {
+      const spark = this.#ctx.createBufferSource();
+      spark.buffer = this.#noiseBuffer;
+      const bp = this.#ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 2400;
+      bp.Q.value = 2.0;
+      const spGain = this.#ctx.createGain();
+      spGain.gain.setValueAtTime(0.001, now);
+      spGain.gain.linearRampToValueAtTime(0.24, now + 0.02);
+      spGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      spark.connect(bp);
+      bp.connect(spGain);
+      spGain.connect(this.#masterGain);
+      spark.start(now);
+      spark.stop(now + 0.24);
+    }
+  }
+
+  /** Airlock unlock / victory release chord. */
+  playEscapeChime() {
+    if (this.#destroyed || !this.#ctx || this.#ctx.state !== 'running') return;
+
+    const now = this.#ctx.currentTime;
+    const notes = [261.63, 329.63, 392.0, 523.25];
+    for (let i = 0; i < notes.length; i += 1) {
+      const t = now + i * 0.08;
+      const osc = this.#ctx.createOscillator();
+      const gain = this.#ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(notes[i], t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.16, t + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.75);
+      osc.connect(gain);
+      gain.connect(this.#masterGain);
+      osc.start(t);
+      osc.stop(t + 0.78);
     }
   }
 
