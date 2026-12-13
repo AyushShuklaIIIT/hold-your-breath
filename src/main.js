@@ -1,6 +1,9 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, Menu } from 'electron';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
+
+// Skip default menu construction on startup for full horror immersion.
+Menu.setApplicationMenu(null);
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (started) {
@@ -13,6 +16,7 @@ const createWindow = () => {
     width: 1280,
     height: 720,
     useContentSize: true,
+    autoHideMenuBar: true,
     backgroundColor: '#05070b',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

@@ -3,8 +3,8 @@ import * as Phaser from 'phaser';
 import { PlayScene } from '../game/scenes/PlayScene.js';
 
 /**
- * Mounts the Phaser 4 instance into a DOM ref and destroys it cleanly on unmount
- * (safe under React StrictMode double-invocation).
+ * Mounts the Phaser 4.3 World3D instance into a DOM ref and destroys it cleanly
+ * on unmount (safe under React StrictMode double-invocation).
  */
 export function PhaserGame() {
   const containerRef = useRef(null);
@@ -18,17 +18,11 @@ export function PhaserGame() {
       width: 1280,
       height: 720,
       parent: container,
-      backgroundColor: '#05070b',
+      backgroundColor: '#030508',
+      pixelArt: true,
       scale: {
         mode: Phaser.Scale.FIT,
         autoCenter: Phaser.Scale.CENTER_BOTH,
-      },
-      physics: {
-        default: 'arcade',
-        arcade: {
-          gravity: { x: 0, y: 0 },
-          debug: false,
-        },
       },
       render: {
         maxLights: 10,
