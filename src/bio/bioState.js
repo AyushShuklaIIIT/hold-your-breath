@@ -14,8 +14,8 @@ export const bioState = {
   mode: 'mock',
 };
 
-/** Restore bioState fields to resting mock-mode defaults. */
-export function resetBioState() {
+/** Reset transient biometric flags/readings while preserving mode and ready state. */
+export function resetTransientBioState() {
   bioState.breathMotion = 0.4;
   bioState.isHoldingBreath = false;
   bioState.isBlinking = false;
@@ -23,6 +23,11 @@ export function resetBioState() {
   bioState.pulseBpm = 75;
   bioState.excessiveMotion = false;
   bioState.warningHint = '';
+}
+
+/** Restore bioState fields to resting mock-mode defaults. */
+export function resetBioState() {
+  resetTransientBioState();
   bioState.ready = true;
   bioState.mode = 'mock';
 }

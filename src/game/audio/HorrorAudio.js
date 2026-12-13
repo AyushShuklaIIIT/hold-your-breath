@@ -42,6 +42,19 @@ export class HorrorAudio {
     }
   }
 
+  /** Reset transient filter/cadence state on retry without closing the unlocked AudioContext. */
+  reset() {
+    this.#heartbeatTimerMs = 0;
+    this.#footstepTimerMs = 0;
+    if (this.#destroyed || !this.#ctx || !this.#visorFilter) return;
+
+    const now = this.#ctx.currentTime;
+    this.#visorFilter.frequency.setTargetAtTime(8500, now, 0.05);
+    if (this.#ctx.state === 'suspended') {
+      this.#ctx.resume().catch(() => {});
+    }
+  }
+
   update(
     deltaMs,
     { isHoldingBreath, pulseBpm, stalkerDistance, stalkerMoving, stalkerState },

@@ -1,5 +1,5 @@
 import * as Phaser from 'phaser';
-import { bioState } from '../../bio/bioState.js';
+import { bioState, resetTransientBioState } from '../../bio/bioState.js';
 import { HorrorAudio } from '../audio/HorrorAudio.js';
 import { gameState, resetGameState } from '../gameState.js';
 import {
@@ -79,9 +79,12 @@ export class PlayScene extends Phaser.Scene {
     this.stalkerInvestigateTimer = 0;
     this.stalkerLoseSightTimer = 0;
     this.patrolWaypoints = [];
-    this.patrolIndex = 1;
+    this.patrolIndex = 0;
+    this.lastRetryTime = -1000;
 
     // Pre-allocated scratch structs to keep update() allocation-free.
+    this.playerSpawn = { x: 0, z: 0 };
+    this.stalkerSpawn = { x: 0, z: 0 };
     this.tempPos = { x: 0, z: 0 };
     this.tempStep = { x: 0, z: 0 };
     this.investigateTarget = { x: 0, z: 0 };
@@ -113,7 +116,8 @@ export class PlayScene extends Phaser.Scene {
     this.stalkerState = 'PATROL';
     this.stalkerInvestigateTimer = 0;
     this.stalkerLoseSightTimer = 0;
-    this.patrolIndex = 1;
+    this.patrolIndex = 0;
+    this.lastRetryTime = -1000;
   }
 
   create() {
@@ -177,8 +181,12 @@ export class PlayScene extends Phaser.Scene {
     const dt = Math.min(delta, 50) * 0.001;
 
     if (gameState.caught) {
-      if (Phaser.Input.Keyboard.JustDown(this.keys.R)) {
-        this.scene.restart();
+      if (
+        Phaser.Input.Keyboard.JustDown(this.keys.R) &&
+        time - this.lastRetryTime >= 300
+      ) {
+        this.lastRetryTime = time;
+        this.resetRun();
       }
       return;
     }
@@ -229,6 +237,66 @@ export class PlayScene extends Phaser.Scene {
     ) {
       this.#triggerCaught();
     }
+  }
+
+  /** Reset player, Stalker, overlays, filters, and audio in-place without tearing down World3D. */
+  resetRun() {
+    if (!this.world) return;
+
+    const wasLocked = Boolean(this.input.mouse && this.input.mouse.locked);
+    resetGameState();
+    gameState.pointerLocked = wasLocked;
+    resetTransientBioState();
+
+    this.yaw = 0;
+    this.pitch = 0;
+    this.walkPhase = 0;
+    this.flickerPhase = 0;
+    this.graceTimer = STARTUP_GRACE_SECONDS;
+    this.oxygen = 100;
+    this.forcedGaspTimer = 0;
+    this.forcedGaspCooldown = 0;
+    this.blinkDarkTimer = 0;
+    this.heardAlertTimer = 0;
+    this.silentEscapeTimer = 0;
+    this.wasBlinking = false;
+    this.wasHoldingBreath = false;
+
+    this.stalkerPos.x = this.stalkerSpawn.x;
+    this.stalkerPos.z = this.stalkerSpawn.z;
+    this.stalkerState = 'PATROL';
+    this.stalkerInvestigateTimer = 0;
+    this.stalkerLoseSightTimer = 0;
+    this.patrolIndex = 0;
+    this.investigateTarget.x = this.stalkerSpawn.x;
+    this.investigateTarget.z = this.stalkerSpawn.z;
+
+    this.world.camera.setPosition(
+      this.playerSpawn.x,
+      EYE_HEIGHT,
+      this.playerSpawn.z,
+    );
+    this.#updateCameraOrientation();
+    this.#updateFlashlightAndFill(0, 0);
+    this.#updateStalkerBillboards();
+
+    if (this.blinkOverlay) {
+      this.blinkOverlay.setAlpha(1).setVisible(false);
+    }
+    if (this.caughtFlashOverlay) {
+      this.tweens.killTweensOf(this.caughtFlashOverlay);
+      this.caughtFlashOverlay.setAlpha(0).setVisible(false);
+    }
+    if (this.vignetteFilter) {
+      this.vignetteFilter.strength = 0.38;
+      this.vignetteFilter.radius = 0.58;
+    }
+    if (this.blurFilter) {
+      this.blurFilter.strength = 0;
+      this.blurFilter.setActive(false);
+    }
+
+    this.horrorAudio?.reset();
   }
 
   #createWorld3D(width, height) {
@@ -358,6 +426,8 @@ export class PlayScene extends Phaser.Scene {
     }
 
     const playerSpawn = findSpawnPoint('P');
+    this.playerSpawn.x = playerSpawn.x;
+    this.playerSpawn.z = playerSpawn.z;
     this.world = world;
     world.camera.setPosition(playerSpawn.x, EYE_HEIGHT, playerSpawn.z);
     this.#updateCameraOrientation();
@@ -385,10 +455,12 @@ export class PlayScene extends Phaser.Scene {
 
     // Stalker billboards: pale gaunt silhouette body + unlit additive glowing eyes with bloom.
     const stalkerSpawn = findSpawnPoint('S');
+    this.stalkerSpawn.x = stalkerSpawn.x;
+    this.stalkerSpawn.z = stalkerSpawn.z;
     this.stalkerPos.x = stalkerSpawn.x;
     this.stalkerPos.z = stalkerSpawn.z;
     this.patrolWaypoints = createPatrolWaypoints();
-    this.patrolIndex = 1;
+    this.patrolIndex = 0;
 
     this.stalkerBody = world
       .addBillboard(stalkerSpawn.x, 0, stalkerSpawn.z, 'stalker-body')
@@ -914,6 +986,24 @@ export class PlayScene extends Phaser.Scene {
 
     if (this.input.mouse && this.input.mouse.locked) {
       this.input.mouse.releasePointerLock();
+    }
+
+    const externalFilters = this.cameras?.main?.filters?.external;
+    if (externalFilters) {
+      if (this.vignetteFilter) {
+        externalFilters.remove(this.vignetteFilter, true);
+      }
+      if (this.blurFilter) {
+        externalFilters.remove(this.blurFilter, true);
+      }
+    }
+
+    if (this.caughtFlashOverlay) {
+      this.tweens.killTweensOf(this.caughtFlashOverlay);
+    }
+
+    if (this.world && this.world.camera) {
+      this.world.destroy();
     }
 
     this.horrorAudio?.destroy();
