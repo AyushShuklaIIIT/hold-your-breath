@@ -12,6 +12,7 @@ export const bioState = {
   warningHint: '',
   ready: true,
   mode: 'mock',
+  cameraStream: null,
 };
 
 /** Reset transient biometric flags/readings while preserving mode and ready state. */

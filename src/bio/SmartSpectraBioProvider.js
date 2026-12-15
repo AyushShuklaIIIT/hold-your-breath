@@ -1,0 +1,596 @@
+import {
+  MetricType,
+  SmartSpectraErrorCode,
+  SmartSpectraSDK,
+  ValidationCode,
+} from '@smartspectra/node-sdk/renderer';
+import { decodeMetrics } from '@smartspectra/node-sdk/messages';
+import { bioState, resetTransientBioState } from './bioState.js';
+
+const BREATH_WINDOW_SIZE = 30;
+const BREATH_SMOOTH_SIZE = 3;
+const MIN_BREATH_SAMPLES = 12;
+const DEFAULT_RESTING_BREATH_STD = 0.35;
+const MIN_RESTING_BREATH_STD = 0.12;
+const MAX_RESTING_BREATH_STD = 2.5;
+const HOLD_ENTER_RATIO = 0.42;
+const HOLD_EXIT_RATIO = 0.72;
+const HOLD_ENTER_FLOOR_STD = 0.06;
+const HOLD_EXIT_FLOOR_STD = 0.11;
+const HOLD_DWELL_MS = 350;
+const GASP_SPIKE_STD = 1.25;
+const GASP_HOLD_MS = 600;
+const BLINK_PULSE_MS = 180;
+const FLINCH_PULSE_MS = 400;
+const CALIBRATION_FACE_SETTLE_MS = 2000;
+
+function sanitizeCopy(text) {
+  if (typeof text !== 'string') return '';
+  return text.replaceAll('—', ':').replaceAll('–', '-').trim();
+}
+
+/**
+ * Live webcam BioInputProvider powered by @smartspectra/node-sdk/renderer.
+ * Computes rolling breathing variance in a fixed 30-sample Float32Array and
+ * guarantees immediate session teardown and fallback on credit exhaustion or error.
+ */
+export class SmartSpectraBioProvider {
+  #sdk = null;
+  #onFallback = null;
+  #running = false;
+  #starting = false;
+  #stoppedManually = false;
+
+  #smoothRing = new Float32Array(BREATH_SMOOTH_SIZE);
+  #smoothIndex = 0;
+  #smoothCount = 0;
+  #breathRing = new Float32Array(BREATH_WINDOW_SIZE);
+  #breathIndex = 0;
+  #breathCount = 0;
+  #restingBreathStd = DEFAULT_RESTING_BREATH_STD;
+  #holdCandidateSinceMs = 0;
+  #prevMean = 0;
+  #gaspHoldUntilMs = 0;
+
+  #prevPacketBlink = false;
+  #blinkTimer = null;
+  #flinchTimer = null;
+
+  #noFaceActive = true;
+  #firstValidFaceAt = 0;
+  #ownedStream = null;
+  #selectedDeviceId = null;
+
+  constructor({ onFallback } = {}) {
+    this.#onFallback = typeof onFallback === 'function' ? onFallback : null;
+  }
+
+  setCameraDeviceId(deviceId) {
+    this.#selectedDeviceId = deviceId || null;
+  }
+
+  async start() {
+    if (this.#running || this.#starting) return this.#running;
+
+    const apiKey = (import.meta.env.VITE_SMARTSPECTRA_API_KEY || '').trim();
+    if (!apiKey) {
+      console.warn(
+        '[SmartSpectraBioProvider] Missing VITE_SMARTSPECTRA_API_KEY in .env',
+      );
+      const reason =
+        'Biometric API key not configured. Switched to Keyboard input.';
+      bioState.warningHint = reason;
+      this.#triggerFallback(reason);
+      return false;
+    }
+
+    this.#stoppedManually = false;
+    this.#starting = true;
+    this.#resetSignalState();
+    bioState.mode = 'live';
+    bioState.ready = false;
+    bioState.pulseBpm = 0;
+    bioState.cameraStream = null;
+    bioState.warningHint = 'Initializing camera sensor...';
+
+    try {
+      const stream = await this.#acquireCameraStream();
+      if (this.#stoppedManually) {
+        for (const track of stream.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+            // Ignore already stopped tracks
+          }
+        }
+        return false;
+      }
+
+      this.#ownedStream = stream;
+      bioState.cameraStream = stream;
+      bioState.warningHint = 'Center your face and upper chest in the frame.';
+
+      if (!this.#sdk) {
+        this.#sdk = new SmartSpectraSDK({
+          apiKey,
+          enableTelemetry: false,
+          requestedMetrics: [
+            MetricType.CHEST_BREATHING,
+            MetricType.BREATHING_RATE,
+            MetricType.BLINKING,
+            MetricType.TALKING,
+            MetricType.PULSE_RATE,
+          ],
+        });
+        this.#bindSdkEvents(this.#sdk);
+      }
+
+      this.#sdk.useMediaStream(stream);
+      await this.#sdk.start();
+      if (this.#stoppedManually) {
+        await this.stop();
+        return false;
+      }
+      this.#running = true;
+      return true;
+    } catch (err) {
+      if (!this.#stoppedManually) {
+        const msg = this.#formatLifecycleError(err);
+        await this.stop();
+        this.#triggerFallback(msg);
+      }
+      return false;
+    } finally {
+      this.#starting = false;
+    }
+  }
+
+  cancelPendingStart() {
+    this.#stoppedManually = true;
+  }
+
+  async stop() {
+    this.#stoppedManually = true;
+    this.#running = false;
+    this.#clearTimers();
+    this.#resetSignalState();
+
+    if (this.#sdk) {
+      try {
+        await this.#sdk.stop();
+      } catch (err) {
+        console.warn('[SmartSpectraBioProvider] sdk.stop() failed:', err);
+      }
+    }
+
+    this.#releaseOwnedStream();
+    resetTransientBioState();
+    bioState.ready = false;
+  }
+
+  destroy() {
+    this.#stoppedManually = true;
+    this.#running = false;
+    this.#starting = false;
+    this.#clearTimers();
+    this.#resetSignalState();
+
+    if (this.#sdk) {
+      try {
+        this.#sdk.destroy();
+      } catch (err) {
+        console.warn('[SmartSpectraBioProvider] sdk.destroy() failed:', err);
+      }
+      this.#sdk = null;
+    }
+
+    this.#releaseOwnedStream();
+    resetTransientBioState();
+    bioState.ready = false;
+  }
+
+  async #acquireCameraStream() {
+    if (!navigator?.mediaDevices?.getUserMedia) {
+      const err = new Error('Camera API unavailable');
+      err.name = 'NotFoundError';
+      throw err;
+    }
+
+    const deviceId = this.#selectedDeviceId;
+    const primaryVideo = deviceId
+      ? {
+          deviceId: { exact: deviceId },
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          frameRate: { ideal: 30 },
+        }
+      : {
+          facingMode: 'user',
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          frameRate: { ideal: 30, min: 20 },
+        };
+
+    const fallbackVideo = deviceId
+      ? {
+          deviceId: { exact: deviceId },
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        }
+      : {
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        };
+
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: primaryVideo,
+      });
+    } catch {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: fallbackVideo,
+        });
+      } catch (fallbackErr) {
+        if (!deviceId) throw fallbackErr;
+        this.#selectedDeviceId = null;
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+          },
+        });
+      }
+    }
+
+    const settings = stream.getVideoTracks()[0]?.getSettings?.();
+    if (settings) {
+      console.info('[SmartSpectraBioProvider] Negotiated camera settings:', {
+        width: settings.width,
+        height: settings.height,
+        frameRate: settings.frameRate,
+      });
+    }
+
+    return stream;
+  }
+
+  #releaseOwnedStream() {
+    if (this.#ownedStream) {
+      for (const track of this.#ownedStream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore already stopped tracks
+        }
+      }
+      this.#ownedStream = null;
+    }
+    bioState.cameraStream = null;
+  }
+
+  #bindSdkEvents(sdk) {
+    sdk.on('streamAvailable', (stream) => {
+      if (this.#stoppedManually) return;
+      bioState.cameraStream = stream || null;
+      if (bioState.warningHint === 'Initializing camera sensor...') {
+        bioState.warningHint = 'Center your face and upper chest in the frame.';
+      }
+    });
+
+    sdk.on('validationStatus', (code, _ts, hint) => {
+      if (this.#stoppedManually) return;
+      const now = performance.now();
+      const cleanedHint = sanitizeCopy(hint);
+
+      if (code === ValidationCode.kOk) {
+        bioState.warningHint = '';
+        this.#noFaceActive = false;
+        if (this.#firstValidFaceAt === 0 && bioState.cameraStream) {
+          this.#firstValidFaceAt = now;
+        }
+      } else if (code === ValidationCode.kNoFaceFound) {
+        bioState.warningHint =
+          cleanedHint || 'No face detected. Center yourself inside the frame.';
+        this.#noFaceActive = true;
+        this.#firstValidFaceAt = 0;
+        bioState.ready = false;
+      } else if (code === ValidationCode.kFrameRateTooLow) {
+        bioState.warningHint =
+          'Low camera FPS. Brighten room or face screen light.';
+        this.#noFaceActive = false;
+        if (this.#firstValidFaceAt === 0 && bioState.cameraStream) {
+          this.#firstValidFaceAt = now;
+        }
+      } else {
+        bioState.warningHint = cleanedHint || bioState.warningHint;
+        this.#noFaceActive = false;
+        if (this.#firstValidFaceAt === 0 && bioState.cameraStream) {
+          this.#firstValidFaceAt = now;
+        }
+      }
+
+      if (code === ValidationCode.kExcessiveMotion) {
+        this.#pulseExcessiveMotion();
+      }
+
+      this.#updateReadiness(now);
+    });
+
+    sdk.on('metrics', (buf) => {
+      if (this.#stoppedManually || (!this.#running && !this.#starting)) return;
+      const now = performance.now();
+      this.#updateReadiness(now);
+
+      const m = decodeMetrics(buf);
+      this.#processBreathing(m, now);
+      this.#processFace(m);
+      this.#processPulse(m);
+    });
+
+    sdk.on('error', (code, message) => {
+      if (this.#stoppedManually) return;
+      this.#stoppedManually = true;
+      this.#running = false;
+      this.#clearTimers();
+      const reason = this.#formatErrorCode(code, message);
+      this.#triggerFallback(reason);
+    });
+  }
+
+  #updateReadiness(now) {
+    if (
+      !bioState.ready &&
+      !this.#noFaceActive &&
+      this.#firstValidFaceAt > 0 &&
+      bioState.cameraStream &&
+      now - this.#firstValidFaceAt >= CALIBRATION_FACE_SETTLE_MS
+    ) {
+      bioState.ready = true;
+    }
+  }
+
+  #processBreathing(m, now) {
+    const upperTrace = m.breathing?.upperTrace;
+    if (!upperTrace || upperTrace.length === 0) return;
+
+    const latest = upperTrace.at(-1)?.value;
+    if (typeof latest !== 'number' || !Number.isFinite(latest)) return;
+
+    // Smooth single-frame webcam noise with a 3-sample moving average first
+    this.#smoothRing[this.#smoothIndex] = latest;
+    this.#smoothIndex = (this.#smoothIndex + 1) % BREATH_SMOOTH_SIZE;
+    if (this.#smoothCount < BREATH_SMOOTH_SIZE) {
+      this.#smoothCount += 1;
+    }
+
+    let smoothSum = 0;
+    for (let i = 0; i < this.#smoothCount; i += 1) {
+      smoothSum += this.#smoothRing[i];
+    }
+    const smoothed = smoothSum / this.#smoothCount;
+
+    this.#breathRing[this.#breathIndex] = smoothed;
+    this.#breathIndex = (this.#breathIndex + 1) % BREATH_WINDOW_SIZE;
+    if (this.#breathCount < BREATH_WINDOW_SIZE) {
+      this.#breathCount += 1;
+    }
+
+    if (this.#breathCount < MIN_BREATH_SAMPLES) {
+      bioState.breathMotion = 0.4;
+      bioState.isHoldingBreath = false;
+      this.#prevMean = smoothed;
+      this.#holdCandidateSinceMs = 0;
+      return;
+    }
+
+    let sum = 0;
+    for (let i = 0; i < this.#breathCount; i += 1) {
+      sum += this.#breathRing[i];
+    }
+    const mean = sum / this.#breathCount;
+
+    let sqDiff = 0;
+    for (let i = 0; i < this.#breathCount; i += 1) {
+      const diff = this.#breathRing[i] - mean;
+      sqDiff += diff * diff;
+    }
+    const stdDev = Math.sqrt(sqDiff / this.#breathCount);
+
+    const deltaFromPrev = Math.abs(smoothed - this.#prevMean);
+    this.#prevMean = mean;
+
+    // Detect genuine sharp gasp spikes relative to the player's resting baseline
+    if (
+      stdDev >= Math.max(GASP_SPIKE_STD, this.#restingBreathStd * 2.4) ||
+      deltaFromPrev >= Math.max(1.2, this.#restingBreathStd * 3.8)
+    ) {
+      this.#gaspHoldUntilMs = now + GASP_HOLD_MS;
+      this.#holdCandidateSinceMs = 0;
+    }
+
+    if (now < this.#gaspHoldUntilMs) {
+      bioState.breathMotion = 1.0;
+      bioState.isHoldingBreath = false;
+      return;
+    }
+
+    const normalized = Math.max(
+      0,
+      Math.min(0.78, (stdDev / this.#restingBreathStd) * 0.4),
+    );
+    bioState.breathMotion = normalized;
+
+    // Slowly adapt baseline during normal calm breathing (never drift to zero)
+    if (
+      !bioState.isHoldingBreath &&
+      normalized >= 0.22 &&
+      normalized <= 0.72 &&
+      stdDev >= MIN_RESTING_BREATH_STD &&
+      stdDev <= MAX_RESTING_BREATH_STD
+    ) {
+      this.#restingBreathStd = Math.max(
+        MIN_RESTING_BREATH_STD,
+        Math.min(
+          MAX_RESTING_BREATH_STD,
+          this.#restingBreathStd * 0.96 + stdDev * 0.04,
+        ),
+      );
+    }
+
+    const enterThreshold = Math.max(
+      HOLD_ENTER_FLOOR_STD,
+      HOLD_ENTER_RATIO * this.#restingBreathStd,
+    );
+    const exitThreshold = Math.max(
+      HOLD_EXIT_FLOOR_STD,
+      HOLD_EXIT_RATIO * this.#restingBreathStd,
+    );
+
+    if (bioState.isHoldingBreath) {
+      if (stdDev > exitThreshold) {
+        bioState.isHoldingBreath = false;
+        this.#holdCandidateSinceMs = 0;
+      }
+    } else if (stdDev <= enterThreshold) {
+      if (this.#holdCandidateSinceMs === 0) {
+        this.#holdCandidateSinceMs = now;
+      }
+      if (now - this.#holdCandidateSinceMs >= HOLD_DWELL_MS) {
+        bioState.isHoldingBreath = true;
+      }
+    } else {
+      this.#holdCandidateSinceMs = 0;
+    }
+  }
+
+  #processFace(m) {
+    const blinkingList = m.face?.blinking;
+    const blinkDetected = Boolean(
+      blinkingList?.some((item) => item?.detected === true),
+    );
+    if (blinkDetected && !this.#prevPacketBlink) {
+      this.#pulseBlink();
+    }
+    this.#prevPacketBlink = blinkDetected;
+
+    const talkingList = m.face?.talking;
+    if (talkingList && talkingList.length > 0) {
+      bioState.isTalking = Boolean(
+        talkingList.some((item) => item?.detected === true),
+      );
+    }
+  }
+
+  #processPulse(m) {
+    const latestPulse = m.cardio?.pulseRate?.at(-1)?.value;
+    if (
+      typeof latestPulse === 'number' &&
+      Number.isFinite(latestPulse) &&
+      latestPulse > 0
+    ) {
+      bioState.pulseBpm = Math.round(latestPulse);
+    }
+  }
+
+  #pulseBlink() {
+    bioState.isBlinking = true;
+    if (this.#blinkTimer !== null) {
+      window.clearTimeout(this.#blinkTimer);
+    }
+    this.#blinkTimer = window.setTimeout(() => {
+      this.#blinkTimer = null;
+      bioState.isBlinking = false;
+    }, BLINK_PULSE_MS);
+  }
+
+  #pulseExcessiveMotion() {
+    bioState.excessiveMotion = true;
+    if (this.#flinchTimer !== null) {
+      window.clearTimeout(this.#flinchTimer);
+    }
+    this.#flinchTimer = window.setTimeout(() => {
+      this.#flinchTimer = null;
+      bioState.excessiveMotion = false;
+    }, FLINCH_PULSE_MS);
+  }
+
+  #clearTimers() {
+    if (this.#blinkTimer !== null) {
+      window.clearTimeout(this.#blinkTimer);
+      this.#blinkTimer = null;
+    }
+    if (this.#flinchTimer !== null) {
+      window.clearTimeout(this.#flinchTimer);
+      this.#flinchTimer = null;
+    }
+  }
+
+  #resetSignalState() {
+    this.#smoothRing.fill(0);
+    this.#smoothIndex = 0;
+    this.#smoothCount = 0;
+    this.#breathRing.fill(0);
+    this.#breathIndex = 0;
+    this.#breathCount = 0;
+    this.#restingBreathStd = DEFAULT_RESTING_BREATH_STD;
+    this.#holdCandidateSinceMs = 0;
+    this.#prevMean = 0;
+    this.#gaspHoldUntilMs = 0;
+    this.#prevPacketBlink = false;
+    this.#noFaceActive = true;
+    this.#firstValidFaceAt = 0;
+  }
+
+  #triggerFallback(reason) {
+    this.#onFallback?.(reason);
+  }
+
+  #formatLifecycleError(err) {
+    if (err?.code === 'SMARTSPECTRA_IPC_TIMEOUT') {
+      return 'Camera processor timed out. Switched to Keyboard input.';
+    }
+    if (typeof err?.code === 'number') {
+      return this.#formatErrorCode(err.code, err.message);
+    }
+    if (
+      err?.name === 'NotAllowedError' ||
+      err?.name === 'NotFoundError' ||
+      err?.name === 'NotReadableError' ||
+      err?.name === 'OverconstrainedError'
+    ) {
+      return 'Camera access unavailable. Switched to Keyboard input.';
+    }
+    return (
+      sanitizeCopy(err?.message) ||
+      'Camera failed to start. Switched to Keyboard input.'
+    );
+  }
+
+  #formatErrorCode(code, rawMessage) {
+    switch (code) {
+      case SmartSpectraErrorCode.kCreditExhausted:
+        return 'Biometric credits exhausted. Switched to Keyboard input.';
+      case SmartSpectraErrorCode.kAuthenticationFailed:
+        return 'Biometric API key rejected. Switched to Keyboard input.';
+      case SmartSpectraErrorCode.kNetworkError:
+        return 'Network unreachable for sensor check. Switched to Keyboard input.';
+      case SmartSpectraErrorCode.kSustainedLowFrameRate:
+        return 'Camera FPS too low. Increase room or screen brightness and retry.';
+      case SmartSpectraErrorCode.kInputUnavailable:
+        return 'Camera input unavailable. Switched to Keyboard input.';
+      case SmartSpectraErrorCode.kConfigurationFailed:
+        return 'Sensor configuration error. Switched to Keyboard input.';
+      default: {
+        const cleaned = sanitizeCopy(rawMessage);
+        return cleaned
+          ? `${cleaned}. Switched to Keyboard input.`
+          : 'Biometric sensor error. Switched to Keyboard input.';
+      }
+    }
+  }
+}

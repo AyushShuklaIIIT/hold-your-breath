@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { bioState } from '../bio/bioState.js';
 import { gameState } from '../game/gameState.js';
 
 const HUD_POLL_MS = 100; // 10 Hz max React HUD polling rate
+const FALLBACK_BANNER_MS = 5000;
 
 function readHudSnapshot() {
   return {
@@ -31,6 +32,7 @@ function readHudSnapshot() {
     compassAngleDeg: gameState.compassAngleDeg,
     compassLabel: gameState.compassLabel,
     compassDist: gameState.compassDist,
+    warningHint: bioState.warningHint,
   };
 }
 
@@ -60,7 +62,8 @@ function isSameSnapshot(a, b) {
     a.interactProgress === b.interactProgress &&
     a.compassAngleDeg === b.compassAngleDeg &&
     a.compassLabel === b.compassLabel &&
-    a.compassDist === b.compassDist
+    a.compassDist === b.compassDist &&
+    a.warningHint === b.warningHint
   );
 }
 
@@ -80,15 +83,40 @@ function formatSurvivalTime(seconds) {
  */
 export function HudOverlay({ paused = false }) {
   const [hud, setHud] = useState(readHudSnapshot);
+  const [fallbackBannerActive, setFallbackBannerActive] = useState(false);
+  const prevModeRef = useRef(bioState.mode);
+  const fallbackTimerRef = useRef(null);
 
   useEffect(() => {
     const intervalId = setInterval(() => {
       const next = readHudSnapshot();
+      if (prevModeRef.current === 'live' && next.mode === 'mock') {
+        setFallbackBannerActive(true);
+        if (fallbackTimerRef.current !== null) {
+          window.clearTimeout(fallbackTimerRef.current);
+        }
+        fallbackTimerRef.current = window.setTimeout(() => {
+          fallbackTimerRef.current = null;
+          setFallbackBannerActive(false);
+        }, FALLBACK_BANNER_MS);
+      } else if (prevModeRef.current !== 'live' && next.mode === 'live') {
+        if (fallbackTimerRef.current !== null) {
+          window.clearTimeout(fallbackTimerRef.current);
+          fallbackTimerRef.current = null;
+        }
+        setFallbackBannerActive(false);
+      }
+      prevModeRef.current = next.mode;
+
       setHud((prev) => (isSameSnapshot(prev, next) ? prev : next));
     }, HUD_POLL_MS);
 
     return () => {
       clearInterval(intervalId);
+      if (fallbackTimerRef.current !== null) {
+        window.clearTimeout(fallbackTimerRef.current);
+        fallbackTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -115,7 +143,11 @@ export function HudOverlay({ paused = false }) {
   const endScreenActive = hud.caught || hud.escaped;
 
   return (
-    <div className={`visor-hud ${isLowOxygen ? 'visor-low-o2' : ''}`}>
+    <div
+      className={`visor-hud${isLowOxygen ? ' visor-low-o2' : ''}${
+        hud.mode === 'live' ? ' visor-live-mode' : ''
+      }`}
+    >
       <div className="visor-glow-frame" aria-hidden="true" />
 
       <div className="visor-top-row">
@@ -190,11 +222,24 @@ export function HudOverlay({ paused = false }) {
           <span className="visor-mode-pill">
             {hud.mode === 'live' ? 'BIOMETRIC' : 'SIMULATED'}
           </span>
-          <span className="visor-bpm">{hud.pulseBpm} BPM</span>
+          <span className="visor-bpm">
+            {hud.pulseBpm > 0 ? `${hud.pulseBpm} BPM` : '-- BPM'}
+          </span>
         </div>
       </div>
 
       <div className="visor-mid-stack">
+        {!paused && !endScreenActive && fallbackBannerActive ? (
+          <div className="visor-fallback-banner" role="alert">
+            CAMERA SIGNAL LOST: KEYBOARD OVERRIDE ACTIVE [HOLD SPACE = HOLD
+            BREATH]
+          </div>
+        ) : !paused && !endScreenActive && hud.warningHint ? (
+          <div className="visor-toast" role="status">
+            {hud.warningHint}
+          </div>
+        ) : null}
+
         {!paused && !endScreenActive && hud.interactPrompt ? (
           <div className="visor-interact-box">
             <div className="visor-interact-text">{hud.interactPrompt}</div>

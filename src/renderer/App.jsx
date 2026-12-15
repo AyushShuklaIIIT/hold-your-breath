@@ -60,8 +60,18 @@ export function App() {
   }, [bioMode, shouldRunProvider]);
 
   useEffect(() => {
+    const unsubscribe = bioProviderManager.subscribeModeChange((nextMode) => {
+      setBioMode(nextMode);
+    });
+    const handleBeforeUnload = () => {
+      void bioProviderManager.destroy();
+      titleAudio.stop({ immediate: true });
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
     return () => {
-      bioProviderManager.stop();
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      unsubscribe();
+      void bioProviderManager.destroy();
       titleAudio.stop({ immediate: true });
     };
   }, []);
@@ -132,11 +142,20 @@ export function App() {
     setBioMode('mock');
   }, []);
 
+  const handleRetryCamera = useCallback(() => {
+    setBioMode('live');
+  }, []);
+
   const handleBackToTitle = useCallback(() => {
     setScreen('TITLE');
   }, []);
 
   const handleResume = useCallback(() => {
+    setScreen('PLAYING');
+  }, []);
+
+  const handleRetryCameraFromPause = useCallback(() => {
+    setBioMode('live');
     setScreen('PLAYING');
   }, []);
 
@@ -176,6 +195,7 @@ export function App() {
           bioMode={bioMode}
           onEnterFacility={handleEnterFromCalibration}
           onSwitchToMock={handleSwitchToMock}
+          onRetryCamera={handleRetryCamera}
           onBackToTitle={handleBackToTitle}
         />
       ) : null}
@@ -199,6 +219,7 @@ export function App() {
           masterVolume={masterVolume}
           onChangeMasterVolume={setMasterVolume}
           onResume={handleResume}
+          onRetryCamera={handleRetryCameraFromPause}
           onRestartRun={handleRestartRun}
           onQuitToTitle={handleQuitToTitle}
         />

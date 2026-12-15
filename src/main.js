@@ -1,6 +1,7 @@
-import { app, BrowserWindow, Menu } from 'electron';
+import { app, BrowserWindow, Menu, session } from 'electron';
 import path from 'node:path';
 import started from 'electron-squirrel-startup';
+import { bindSmartSpectraIpc } from '@smartspectra/node-sdk/main';
 
 // Skip default menu construction on startup for full horror immersion.
 Menu.setApplicationMenu(null);
@@ -33,6 +34,9 @@ const createWindow = () => {
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
   });
+
+  bindSmartSpectraIpc(mainWindow);
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
   // and load the index.html of the app.
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
@@ -71,6 +75,19 @@ const createWindow = () => {
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
 app.whenReady().then(() => {
+  session.defaultSession.setPermissionRequestHandler(
+    (webContents, permission, callback) => {
+      if (
+        permission === 'media' &&
+        BrowserWindow.fromWebContents(webContents)
+      ) {
+        callback(true);
+        return;
+      }
+      callback(false);
+    },
+  );
+
   createWindow();
 
   // On OS X it's common to re-create a window in the app when the

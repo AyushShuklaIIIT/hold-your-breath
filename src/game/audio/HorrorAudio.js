@@ -336,6 +336,28 @@ export class HorrorAudio {
     }
   }
 
+  /** Distinct two-tone descending cue when live camera falls back to keyboard override. */
+  playSensorOfflineCue() {
+    if (this.#destroyed || !this.#ctx || this.#ctx.state !== 'running') return;
+
+    const now = this.#ctx.currentTime;
+    const tones = [520, 330];
+    for (let i = 0; i < tones.length; i += 1) {
+      const start = now + i * 0.14;
+      const osc = this.#ctx.createOscillator();
+      const gain = this.#ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(tones[i], start);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.22, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.18);
+      osc.connect(gain);
+      gain.connect(this.#masterGain);
+      osc.start(start);
+      osc.stop(start + 0.2);
+    }
+  }
+
   destroy() {
     if (this.#destroyed) return;
     this.#destroyed = true;

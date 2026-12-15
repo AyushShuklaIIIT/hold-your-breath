@@ -102,6 +102,7 @@ export class PlayScene extends Phaser.Scene {
     this.wasBlinking = false;
     this.wasHoldingBreath = false;
     this.prevRawHoldState = false;
+    this.prevBioMode = 'mock';
 
     // Fixed ring buffer for anti-Space-spam detection (zero allocations in update).
     this.breathToggleTimes = new Float64Array(4);
@@ -199,6 +200,7 @@ export class PlayScene extends Phaser.Scene {
     this.horrorAudio.setMasterVolume(
       typeof initialVolume === 'number' ? initialVolume : 0.75,
     );
+    this.prevBioMode = bioState.mode;
 
     if (this.hasWebGL) {
       this.#createWorld3D(width, height);
@@ -245,6 +247,16 @@ export class PlayScene extends Phaser.Scene {
       this,
     );
 
+    const canvas = this.game?.canvas;
+    this.boundCanvas = canvas || null;
+    if (canvas) {
+      canvas.addEventListener('click', this.#onCanvasClick);
+    }
+    document.addEventListener(
+      'pointerlockchange',
+      this.#onDocumentPointerLockChange,
+    );
+
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.#onShutdown, this);
   }
 
@@ -271,6 +283,11 @@ export class PlayScene extends Phaser.Scene {
     if (this.heardAlertTimer > 0) {
       this.heardAlertTimer = Math.max(0, this.heardAlertTimer - dt);
     }
+
+    if (this.prevBioMode === 'live' && bioState.mode === 'mock') {
+      this.horrorAudio.playSensorOfflineCue();
+    }
+    this.prevBioMode = bioState.mode;
 
     this.#updatePlayerControl(dt);
     this.#updateFlashlightAndFill(time, dt);
@@ -341,16 +358,18 @@ export class PlayScene extends Phaser.Scene {
     this.horrorAudio?.setPaused(nextPaused);
     if (nextPaused) {
       this.input.keyboard?.resetKeys();
-      if (this.input.mouse && this.input.mouse.locked) {
-        this.input.mouse.releasePointerLock();
-      }
+      this.#releasePointerLock();
     }
   }
 
   resetRun() {
     if (!this.world) return;
 
-    const wasLocked = Boolean(this.input.mouse && this.input.mouse.locked);
+    const canvas = this.game?.canvas;
+    const wasLocked = Boolean(
+      (this.input.mouse && this.input.mouse.locked) ||
+      (canvas && document.pointerLockElement === canvas),
+    );
     resetGameState();
     gameState.pointerLocked = wasLocked;
     gameState.breakersTotal = this.breakers.length;
@@ -373,6 +392,7 @@ export class PlayScene extends Phaser.Scene {
     this.wasBlinking = false;
     this.wasHoldingBreath = false;
     this.prevRawHoldState = false;
+    this.prevBioMode = bioState.mode;
 
     this.breathToggleTimes.fill(-9999);
     this.breathToggleHead = 0;
@@ -838,6 +858,13 @@ export class PlayScene extends Phaser.Scene {
   }
 
   #updateAntiSpam(dt, time) {
+    if (bioState.mode !== 'mock') {
+      this.raggedBreathTimer = 0;
+      this.raggedBreathCooldown = 0;
+      this.prevRawHoldState = Boolean(bioState.isHoldingBreath);
+      return;
+    }
+
     if (this.raggedBreathTimer > 0) {
       this.raggedBreathTimer = Math.max(0, this.raggedBreathTimer - dt);
     }
@@ -1452,9 +1479,7 @@ export class PlayScene extends Phaser.Scene {
       });
     }
     this.horrorAudio.playCaughtSting();
-    if (this.input.mouse && this.input.mouse.locked) {
-      this.input.mouse.releasePointerLock();
-    }
+    this.#releasePointerLock();
     this.game?.events?.emit('run-ended');
   }
 
@@ -1464,10 +1489,16 @@ export class PlayScene extends Phaser.Scene {
     gameState.interactPrompt = '';
     gameState.interactProgress = 0;
     this.horrorAudio.playEscapeChime();
-    if (this.input.mouse && this.input.mouse.locked) {
+    this.#releasePointerLock();
+    this.game?.events?.emit('run-ended');
+  }
+
+  #releasePointerLock() {
+    if (document.pointerLockElement === this.game?.canvas) {
+      document.exitPointerLock();
+    } else if (this.input.mouse && this.input.mouse.locked) {
       this.input.mouse.releasePointerLock();
     }
-    this.game?.events?.emit('run-ended');
   }
 
   #unlockAudio() {
@@ -1477,11 +1508,29 @@ export class PlayScene extends Phaser.Scene {
   #onPointerUp() {
     if (gameState.paused) return;
     this.#unlockAudio();
-    if (gameState.caught || gameState.escaped) return;
-    if (this.input.mouse && !this.input.mouse.locked) {
-      this.input.mouse.requestPointerLock();
-    }
   }
+
+  #onCanvasClick = () => {
+    this.#unlockAudio();
+    if (gameState.paused || gameState.caught || gameState.escaped) return;
+    const canvas = this.game?.canvas;
+    if (!canvas || document.pointerLockElement === canvas) return;
+    try {
+      const lockPromise = canvas.requestPointerLock?.();
+      if (lockPromise && typeof lockPromise.catch === 'function') {
+        lockPromise.catch(() => {});
+      }
+    } catch {
+      // Ignore transient pointer lock rejections right after ESC
+    }
+  };
+
+  #onDocumentPointerLockChange = () => {
+    const canvas = this.game?.canvas;
+    gameState.pointerLocked = Boolean(
+      canvas && document.pointerLockElement === canvas,
+    );
+  };
 
   #onPointerMove(pointer) {
     if (
@@ -1492,7 +1541,12 @@ export class PlayScene extends Phaser.Scene {
     )
       return;
 
-    if (pointer.locked) {
+    const canvas = this.game?.canvas;
+    const isLocked =
+      pointer.locked ||
+      Boolean(canvas && document.pointerLockElement === canvas);
+
+    if (isLocked) {
       this.yaw -= pointer.movementX * MOUSE_SENSITIVITY;
       this.pitch = Phaser.Math.Clamp(
         this.pitch - pointer.movementY * MOUSE_SENSITIVITY,
@@ -1515,10 +1569,21 @@ export class PlayScene extends Phaser.Scene {
   }
 
   #onPointerLockChange(_event, isLocked) {
-    gameState.pointerLocked = Boolean(isLocked);
+    const canvas = this.game?.canvas;
+    gameState.pointerLocked = Boolean(
+      isLocked || (canvas && document.pointerLockElement === canvas),
+    );
   }
 
   #onShutdown() {
+    if (this.boundCanvas) {
+      this.boundCanvas.removeEventListener('click', this.#onCanvasClick);
+      this.boundCanvas = null;
+    }
+    document.removeEventListener(
+      'pointerlockchange',
+      this.#onDocumentPointerLockChange,
+    );
     this.input.off(Phaser.Input.Events.POINTER_UP, this.#onPointerUp, this);
     this.input.off(Phaser.Input.Events.POINTER_MOVE, this.#onPointerMove, this);
     this.input.keyboard?.off(
@@ -1533,9 +1598,7 @@ export class PlayScene extends Phaser.Scene {
       this,
     );
 
-    if (this.input.mouse && this.input.mouse.locked) {
-      this.input.mouse.releasePointerLock();
-    }
+    this.#releasePointerLock();
 
     const externalFilters = this.cameras?.main?.filters?.external;
     if (externalFilters) {

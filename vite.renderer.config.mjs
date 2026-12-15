@@ -7,8 +7,8 @@ function cspMetaPlugin(isServe) {
     name: 'hold-your-breath-csp',
     transformIndexHtml(html) {
       const policy = isServe
-        ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' ws: http://localhost:* https://localhost:*;"
-        : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:;";
+        ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' mediastream: blob:; worker-src 'self' blob:; connect-src 'self' ws: http://localhost:* https://localhost:*;"
+        : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' mediastream: blob:; worker-src 'self' blob:;";
 
       return {
         html,

@@ -3,6 +3,7 @@ export function PauseOverlay({
   masterVolume,
   onChangeMasterVolume,
   onResume,
+  onRetryCamera,
   onRestartRun,
   onQuitToTitle,
 }) {
@@ -33,6 +34,17 @@ export function PauseOverlay({
             <span className="menu-marker" aria-hidden="true" />
             <span>RESUME</span>
           </button>
+
+          {bioMode === 'mock' ? (
+            <button
+              type="button"
+              className="horror-menu-item"
+              onClick={onRetryCamera}
+            >
+              <span className="menu-marker" aria-hidden="true" />
+              <span>RETRY CAMERA</span>
+            </button>
+          ) : null}
 
           <button
             type="button"

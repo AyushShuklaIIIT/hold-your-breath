@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { bioProviderManager } from '../bio/BioProviderManager.js';
 import { bioState } from '../bio/bioState.js';
 
 const POLL_MS = 100;
@@ -8,32 +9,87 @@ export function CalibrationScreen({
   bioMode,
   onEnterFacility,
   onSwitchToMock,
+  onRetryCamera,
   onBackToTitle,
 }) {
   const isLive = bioMode === 'live';
   const [ready, setReady] = useState(bioState.ready);
-  const [warmupPct, setWarmupPct] = useState(isLive ? 15 : 35);
+  const [hasStream, setHasStream] = useState(Boolean(bioState.cameraStream));
+  const [cameras, setCameras] = useState([]);
+  const [selectedCameraIndex, setSelectedCameraIndex] = useState(0);
+  const [warmupPct, setWarmupPct] = useState(isLive ? 12 : 35);
+  const [liveTelemetry, setLiveTelemetry] = useState(() => ({
+    holding: Boolean(bioState.isHoldingBreath),
+    blinking: Boolean(bioState.isBlinking),
+    pulseBpm: Math.round(bioState.pulseBpm || 0),
+  }));
   const [hintBanner, setHintBanner] = useState(
-    isLive
-      ? 'Initializing biometric calibration...'
-      : 'Visor calibration preview active.',
+    bioState.warningHint ||
+      (isLive
+        ? 'Initializing biometric calibration...'
+        : 'Visor calibration preview active.'),
   );
 
   const pendingHintRef = useRef({ text: '', since: 0 });
+  const streamSeenAtRef = useRef(0);
   const videoRef = useRef(null);
 
   useEffect(() => {
     const startTime = performance.now();
     pendingHintRef.current = { text: '', since: startTime };
-    setWarmupPct(isLive ? 15 : 35);
+    streamSeenAtRef.current = bioState.cameraStream ? startTime : 0;
+    setWarmupPct(isLive ? 12 : 35);
 
     const timer = window.setInterval(() => {
       const now = performance.now();
+      const videoEl = videoRef.current;
+      const nextStream = isLive ? bioState.cameraStream : null;
+      if (videoEl && videoEl.srcObject !== nextStream) {
+        videoEl.srcObject = nextStream;
+        if (nextStream) {
+          videoEl.play().catch(() => {});
+        }
+      }
+      const streamActive = Boolean(nextStream);
+      setHasStream(streamActive);
+      if (streamActive && streamSeenAtRef.current === 0) {
+        streamSeenAtRef.current = now;
+      } else if (!streamActive) {
+        streamSeenAtRef.current = 0;
+      }
+
       const currentReady = Boolean(bioState.ready);
       setReady(currentReady);
 
+      const nextHolding = Boolean(bioState.isHoldingBreath);
+      const nextBlinking = Boolean(bioState.isBlinking);
+      const nextPulse = Math.round(bioState.pulseBpm || 0);
+      setLiveTelemetry((prev) =>
+        prev.holding === nextHolding &&
+        prev.blinking === nextBlinking &&
+        prev.pulseBpm === nextPulse
+          ? prev
+          : {
+              holding: nextHolding,
+              blinking: nextBlinking,
+              pulseBpm: nextPulse,
+            },
+      );
+
       if (isLive) {
-        setWarmupPct(currentReady ? 100 : 25);
+        if (currentReady) {
+          setWarmupPct(100);
+        } else if (streamActive && streamSeenAtRef.current > 0) {
+          const streamElapsed = now - streamSeenAtRef.current;
+          setWarmupPct(
+            Math.min(
+              92,
+              Math.max(28, Math.round(28 + (streamElapsed / 2000) * 64)),
+            ),
+          );
+        } else {
+          setWarmupPct(12);
+        }
       } else {
         const elapsed = now - startTime;
         const pct = currentReady
@@ -57,10 +113,56 @@ export function CalibrationScreen({
 
     return () => {
       window.clearInterval(timer);
+      if (videoRef.current) {
+        videoRef.current.srcObject = null;
+      }
     };
   }, [isLive]);
 
-  const canEnter = !isLive || ready;
+  const canEnter = !isLive || (hasStream && ready);
+
+  useEffect(() => {
+    let active = true;
+    const refreshCameras = async () => {
+      if (!navigator?.mediaDevices?.enumerateDevices) return;
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        if (!active) return;
+        const videoInputs = devices.filter((d) => d.kind === 'videoinput');
+        setCameras(videoInputs);
+        setSelectedCameraIndex((prev) =>
+          videoInputs.length > 0 ? Math.min(prev, videoInputs.length - 1) : 0,
+        );
+      } catch {
+        // Ignore device enumeration failures
+      }
+    };
+
+    void refreshCameras();
+    const mediaDevices = navigator?.mediaDevices;
+    mediaDevices?.addEventListener?.('devicechange', refreshCameras);
+
+    return () => {
+      active = false;
+      mediaDevices?.removeEventListener?.('devicechange', refreshCameras);
+    };
+  }, [hasStream]);
+
+  const handleSwitchCamera = () => {
+    if (cameras.length <= 1) return;
+    const nextIdx = (selectedCameraIndex + 1) % cameras.length;
+    const nextCam = cameras[nextIdx];
+    setSelectedCameraIndex(nextIdx);
+    if (nextCam?.deviceId) {
+      void bioProviderManager.setCameraDeviceId(nextCam.deviceId);
+    }
+  };
+
+  const currentCamLabel =
+    cameras[selectedCameraIndex]?.label
+      ?.replaceAll('—', '-')
+      .replaceAll('–', '-')
+      .trim() || `CAMERA ${selectedCameraIndex + 1}`;
 
   return (
     <div className="screen-shell calibration-screen">
@@ -68,17 +170,32 @@ export function CalibrationScreen({
       <div className="calibration-visor-light" aria-hidden="true" />
 
       <div className="calibration-panel">
-        <div className="screen-eyebrow">
-          HELMET VISOR ILLUMINATION / BIOMETRIC ALIGNMENT
+        <div className="calib-header-row">
+          <div>
+            <div className="screen-eyebrow">
+              HELMET VISOR ILLUMINATION / BIOMETRIC ALIGNMENT
+            </div>
+            <h2 className="calib-heading">
+              {isLive ? 'BIOMETRIC SENSOR CALIBRATION' : 'VISOR CALIBRATION'}
+            </h2>
+          </div>
+          <div
+            className={`calib-status-badge ${
+              isLive ? (ready ? 'is-locked' : 'is-calibrating') : 'is-keyboard'
+            }`}
+          >
+            {isLive
+              ? ready
+                ? 'SENSOR LOCKED: READY'
+                : 'SENSOR ACTIVE: CALIBRATING'
+              : 'KEYBOARD INPUT ACTIVE'}
+          </div>
         </div>
-        <h2 className="calib-heading">
-          {isLive ? 'BIOMETRIC SENSOR CALIBRATION' : 'VISOR CALIBRATION'}
-        </h2>
 
         <div className="calib-camera-stage">
           <video
             ref={videoRef}
-            className={`calib-video${isLive ? ' is-live' : ' is-hidden'}`}
+            className={`calib-video${isLive && hasStream ? ' is-live' : ' is-hidden'}`}
             autoPlay
             playsInline
             muted
@@ -94,38 +211,67 @@ export function CalibrationScreen({
 
           <svg
             className="calib-silhouette-guide"
-            viewBox="0 0 320 220"
+            viewBox="0 0 320 240"
             aria-hidden="true"
           >
             <ellipse
               cx="160"
-              cy="78"
-              rx="38"
-              ry="48"
+              cy="76"
+              rx="42"
+              ry="50"
               fill="none"
               stroke="rgba(186, 230, 253, 0.72)"
               strokeWidth="2"
               strokeDasharray="6 4"
             />
             <path
-              d="M 86 212 C 92 152, 122 136, 160 136 C 198 136, 228 152, 234 212"
+              d="M 48 232 C 60 156, 102 138, 160 138 C 218 138, 260 156, 272 232"
               fill="none"
               stroke="rgba(186, 230, 253, 0.65)"
               strokeWidth="2"
               strokeDasharray="6 4"
             />
             <line
-              x1="115"
-              y1="176"
-              x2="205"
-              y2="176"
-              stroke="rgba(125, 211, 252, 0.45)"
+              x1="100"
+              y1="184"
+              x2="220"
+              y2="184"
+              stroke="rgba(125, 211, 252, 0.48)"
               strokeWidth="1.5"
             />
           </svg>
 
-          <div className="calib-guide-caption">
-            ALIGN FACE &amp; UPPER CHEST FOR BREATH TRACKING
+          <div className="calib-guide-caption">CENTER FACE AND COLLARBONES</div>
+        </div>
+
+        <div className="calib-readout-grid" aria-label="Live sensor test bar">
+          <div className="calib-readout-cell">
+            <span className="calib-cell-label">BREATH</span>
+            <span
+              className={`calib-cell-value ${
+                liveTelemetry.holding ? 'text-calm' : ''
+              }`}
+            >
+              {liveTelemetry.holding ? 'HOLDING' : 'BREATHING'}
+            </span>
+          </div>
+          <div className="calib-readout-cell">
+            <span className="calib-cell-label">BLINK</span>
+            <span
+              className={`calib-cell-value ${
+                liveTelemetry.blinking ? 'text-warn' : ''
+              }`}
+            >
+              {liveTelemetry.blinking ? 'DETECTED' : 'READY'}
+            </span>
+          </div>
+          <div className="calib-readout-cell">
+            <span className="calib-cell-label">PULSE</span>
+            <span className="calib-cell-value">
+              {liveTelemetry.pulseBpm > 0
+                ? `${liveTelemetry.pulseBpm} BPM`
+                : '--'}
+            </span>
           </div>
         </div>
 
@@ -159,8 +305,36 @@ export function CalibrationScreen({
             onClick={onEnterFacility}
           >
             <span className="menu-marker" aria-hidden="true" />
-            <span>{canEnter ? 'ENTER FACILITY' : 'SENSOR UNAVAILABLE'}</span>
+            <span>
+              {canEnter
+                ? 'ENTER FACILITY'
+                : hasStream
+                  ? 'CALIBRATING SENSOR...'
+                  : 'SENSOR UNAVAILABLE'}
+            </span>
           </button>
+
+          {!isLive ? (
+            <button
+              type="button"
+              className="horror-menu-item"
+              onClick={onRetryCamera}
+            >
+              <span className="menu-marker" aria-hidden="true" />
+              <span>RETRY CAMERA</span>
+            </button>
+          ) : null}
+
+          {cameras.length > 1 ? (
+            <button
+              type="button"
+              className="horror-menu-item"
+              onClick={handleSwitchCamera}
+            >
+              <span className="menu-marker" aria-hidden="true" />
+              <span>SWITCH CAMERA: {currentCamLabel}</span>
+            </button>
+          ) : null}
 
           {isLive ? (
             <button
