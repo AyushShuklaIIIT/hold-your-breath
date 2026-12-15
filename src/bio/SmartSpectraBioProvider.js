@@ -60,6 +60,9 @@ export class SmartSpectraBioProvider {
   #firstValidFaceAt = 0;
   #ownedStream = null;
   #selectedDeviceId = null;
+  #lastUpper = 0;
+  #lastValidationCode = 0;
+  #lastDebugLogAt = 0;
 
   constructor({ onFallback } = {}) {
     this.#onFallback = typeof onFallback === 'function' ? onFallback : null;
@@ -285,6 +288,7 @@ export class SmartSpectraBioProvider {
     sdk.on('validationStatus', (code, _ts, hint) => {
       if (this.#stoppedManually) return;
       const now = performance.now();
+      this.#lastValidationCode = code;
       const cleanedHint = sanitizeCopy(hint);
 
       if (code === ValidationCode.kOk) {
@@ -330,6 +334,7 @@ export class SmartSpectraBioProvider {
       this.#processBreathing(m, now);
       this.#processFace(m);
       this.#processPulse(m);
+      this.#maybeLogBioDebug(now);
     });
 
     sdk.on('error', (code, message) => {
@@ -360,6 +365,7 @@ export class SmartSpectraBioProvider {
 
     const latest = upperTrace.at(-1)?.value;
     if (typeof latest !== 'number' || !Number.isFinite(latest)) return;
+    this.#lastUpper = latest;
 
     // Smooth single-frame webcam noise with a 3-sample moving average first
     this.#smoothRing[this.#smoothIndex] = latest;
@@ -383,6 +389,8 @@ export class SmartSpectraBioProvider {
     if (this.#breathCount < MIN_BREATH_SAMPLES) {
       bioState.breathMotion = 0.4;
       bioState.isHoldingBreath = false;
+      bioState.rawBreathStd = 0;
+      bioState.restingBreathStd = this.#restingBreathStd;
       this.#prevMean = smoothed;
       this.#holdCandidateSinceMs = 0;
       return;
@@ -400,6 +408,8 @@ export class SmartSpectraBioProvider {
       sqDiff += diff * diff;
     }
     const stdDev = Math.sqrt(sqDiff / this.#breathCount);
+    bioState.rawBreathStd = stdDev;
+    bioState.restingBreathStd = this.#restingBreathStd;
 
     const deltaFromPrev = Math.abs(smoothed - this.#prevMean);
     this.#prevMean = mean;
@@ -474,6 +484,7 @@ export class SmartSpectraBioProvider {
       blinkingList?.some((item) => item?.detected === true),
     );
     if (blinkDetected && !this.#prevPacketBlink) {
+      bioState.blinkCount += 1;
       this.#pulseBlink();
     }
     this.#prevPacketBlink = blinkDetected;
@@ -538,12 +549,37 @@ export class SmartSpectraBioProvider {
     this.#breathIndex = 0;
     this.#breathCount = 0;
     this.#restingBreathStd = DEFAULT_RESTING_BREATH_STD;
+    bioState.rawBreathStd = 0;
+    bioState.restingBreathStd = 0;
     this.#holdCandidateSinceMs = 0;
     this.#prevMean = 0;
     this.#gaspHoldUntilMs = 0;
+    this.#lastUpper = 0;
+    this.#lastValidationCode = 0;
+    this.#lastDebugLogAt = 0;
     this.#prevPacketBlink = false;
     this.#noFaceActive = true;
     this.#firstValidFaceAt = 0;
+  }
+
+  #maybeLogBioDebug(now) {
+    if (now - this.#lastDebugLogAt < 500) return;
+    this.#lastDebugLogAt = now;
+    console.log(
+      '[BIO-DEBUG]',
+      JSON.stringify({
+        t: Math.round(now),
+        upper: Number(this.#lastUpper.toFixed(4)),
+        std: Number(bioState.rawBreathStd.toFixed(4)),
+        base: Number(bioState.restingBreathStd.toFixed(4)),
+        motion: Number(bioState.breathMotion.toFixed(3)),
+        hold: bioState.isHoldingBreath,
+        blink: bioState.blinkCount,
+        talk: bioState.isTalking,
+        bpm: Math.round(bioState.pulseBpm),
+        val: this.#lastValidationCode,
+      }),
+    );
   }
 
   #triggerFallback(reason) {

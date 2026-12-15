@@ -68,6 +68,7 @@ export class MockBioProvider {
     this.#holdStartMs = null;
     bioState.isHoldingBreath = false;
     bioState.isBlinking = false;
+    bioState.blinkCount = 0;
     bioState.isTalking = false;
     bioState.excessiveMotion = false;
     bioState.breathMotion = RESTING_BREATH_MOTION;
@@ -90,6 +91,7 @@ export class MockBioProvider {
     if (this.#blinkTimer !== null) {
       clearTimeout(this.#blinkTimer);
     }
+    bioState.blinkCount += 1;
     bioState.isBlinking = true;
     this.#blinkTimer = setTimeout(() => {
       this.#blinkTimer = null;

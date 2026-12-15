@@ -48,6 +48,7 @@ export function PhaserGame({
       },
       render: {
         maxLights: 10,
+        powerPreference: 'high-performance',
       },
       callbacks: {
         preBoot: (bootingGame) => {

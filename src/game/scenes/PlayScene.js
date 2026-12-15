@@ -100,6 +100,7 @@ export class PlayScene extends Phaser.Scene {
     this.blinkDarkTimer = 0;
     this.heardAlertTimer = 0;
     this.wasBlinking = false;
+    this.lastBlinkCount = 0;
     this.wasHoldingBreath = false;
     this.prevRawHoldState = false;
     this.prevBioMode = 'mock';
@@ -164,6 +165,7 @@ export class PlayScene extends Phaser.Scene {
     this.blinkDarkTimer = 0;
     this.heardAlertTimer = 0;
     this.wasBlinking = false;
+    this.lastBlinkCount = 0;
     this.wasHoldingBreath = false;
     this.prevRawHoldState = false;
     this.breathToggleTimes.fill(-9999);
@@ -256,6 +258,10 @@ export class PlayScene extends Phaser.Scene {
       'pointerlockchange',
       this.#onDocumentPointerLockChange,
     );
+    document.addEventListener(
+      'pointerlockerror',
+      this.#onDocumentPointerLockError,
+    );
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.#onShutdown, this);
   }
@@ -263,7 +269,7 @@ export class PlayScene extends Phaser.Scene {
   update(time, delta) {
     if (!this.hasWebGL || !this.world || !this.keys || gameState.paused) return;
 
-    const dt = Math.min(delta, 50) * 0.001;
+    const dt = Math.min(delta / 1000, 0.05);
 
     if (gameState.caught || gameState.escaped) {
       if (
@@ -390,6 +396,7 @@ export class PlayScene extends Phaser.Scene {
     this.blinkDarkTimer = 0;
     this.heardAlertTimer = 0;
     this.wasBlinking = false;
+    this.lastBlinkCount = 0;
     this.wasHoldingBreath = false;
     this.prevRawHoldState = false;
     this.prevBioMode = bioState.mode;
@@ -958,10 +965,17 @@ export class PlayScene extends Phaser.Scene {
       }
     }
 
-    const blinkRising = bioState.isBlinking && !this.wasBlinking;
+    let blinkTriggered = false;
+    if (bioState.blinkCount !== this.lastBlinkCount) {
+      blinkTriggered = bioState.blinkCount > 0;
+      this.lastBlinkCount = bioState.blinkCount;
+    } else {
+      const blinkRising = bioState.isBlinking && !this.wasBlinking;
+      blinkTriggered = blinkRising;
+    }
     this.wasBlinking = bioState.isBlinking;
 
-    if (!blinkRising) return;
+    if (!blinkTriggered) return;
 
     this.blinkDarkTimer = BLINK_BLACKOUT_DURATION;
     if (this.blinkOverlay) {
@@ -1511,25 +1525,38 @@ export class PlayScene extends Phaser.Scene {
   }
 
   #onCanvasClick = () => {
+    console.log('[LOCK-DEBUG] canvas click');
     this.#unlockAudio();
     if (gameState.paused || gameState.caught || gameState.escaped) return;
     const canvas = this.game?.canvas;
-    if (!canvas || document.pointerLockElement === canvas) return;
+    if (!canvas || document.pointerLockElement) return;
     try {
       const lockPromise = canvas.requestPointerLock?.();
       if (lockPromise && typeof lockPromise.catch === 'function') {
-        lockPromise.catch(() => {});
+        lockPromise.catch((err) => {
+          console.log(
+            '[LOCK-DEBUG] requestPointerLock rejected:',
+            err?.message || err,
+          );
+        });
       }
-    } catch {
-      // Ignore transient pointer lock rejections right after ESC
+    } catch (err) {
+      console.log(
+        '[LOCK-DEBUG] requestPointerLock rejected:',
+        err?.message || err,
+      );
     }
   };
 
   #onDocumentPointerLockChange = () => {
-    const canvas = this.game?.canvas;
-    gameState.pointerLocked = Boolean(
-      canvas && document.pointerLockElement === canvas,
+    gameState.pointerLocked = Boolean(document.pointerLockElement);
+    console.log(
+      `[LOCK-DEBUG] pointerlockchange locked=${gameState.pointerLocked}`,
     );
+  };
+
+  #onDocumentPointerLockError = () => {
+    console.log('[LOCK-DEBUG] pointerlockerror');
   };
 
   #onPointerMove(pointer) {
@@ -1547,9 +1574,11 @@ export class PlayScene extends Phaser.Scene {
       Boolean(canvas && document.pointerLockElement === canvas);
 
     if (isLocked) {
-      this.yaw -= pointer.movementX * MOUSE_SENSITIVITY;
+      const mx = Phaser.Math.Clamp(pointer.movementX || 0, -60, 60);
+      const my = Phaser.Math.Clamp(pointer.movementY || 0, -60, 60);
+      this.yaw -= mx * MOUSE_SENSITIVITY;
       this.pitch = Phaser.Math.Clamp(
-        this.pitch - pointer.movementY * MOUSE_SENSITIVITY,
+        this.pitch - my * MOUSE_SENSITIVITY,
         -MAX_PITCH,
         MAX_PITCH,
       );
@@ -1557,8 +1586,8 @@ export class PlayScene extends Phaser.Scene {
     }
 
     if (pointer.isDown) {
-      const dx = pointer.x - pointer.prevPosition.x;
-      const dy = pointer.y - pointer.prevPosition.y;
+      const dx = Phaser.Math.Clamp(pointer.x - pointer.prevPosition.x, -60, 60);
+      const dy = Phaser.Math.Clamp(pointer.y - pointer.prevPosition.y, -60, 60);
       this.yaw -= dx * MOUSE_SENSITIVITY * 1.4;
       this.pitch = Phaser.Math.Clamp(
         this.pitch - dy * MOUSE_SENSITIVITY * 1.4,
@@ -1569,10 +1598,7 @@ export class PlayScene extends Phaser.Scene {
   }
 
   #onPointerLockChange(_event, isLocked) {
-    const canvas = this.game?.canvas;
-    gameState.pointerLocked = Boolean(
-      isLocked || (canvas && document.pointerLockElement === canvas),
-    );
+    gameState.pointerLocked = Boolean(isLocked || document.pointerLockElement);
   }
 
   #onShutdown() {
@@ -1583,6 +1609,10 @@ export class PlayScene extends Phaser.Scene {
     document.removeEventListener(
       'pointerlockchange',
       this.#onDocumentPointerLockChange,
+    );
+    document.removeEventListener(
+      'pointerlockerror',
+      this.#onDocumentPointerLockError,
     );
     this.input.off(Phaser.Input.Events.POINTER_UP, this.#onPointerUp, this);
     this.input.off(Phaser.Input.Events.POINTER_MOVE, this.#onPointerMove, this);

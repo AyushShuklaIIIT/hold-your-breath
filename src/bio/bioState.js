@@ -6,9 +6,12 @@ export const bioState = {
   breathMotion: 0.4,
   isHoldingBreath: false,
   isBlinking: false,
+  blinkCount: 0,
   isTalking: false,
   pulseBpm: 75,
   excessiveMotion: false,
+  rawBreathStd: 0,
+  restingBreathStd: 0,
   warningHint: '',
   ready: true,
   mode: 'mock',
@@ -20,9 +23,12 @@ export function resetTransientBioState() {
   bioState.breathMotion = 0.4;
   bioState.isHoldingBreath = false;
   bioState.isBlinking = false;
+  bioState.blinkCount = 0;
   bioState.isTalking = false;
   bioState.pulseBpm = 75;
   bioState.excessiveMotion = false;
+  bioState.rawBreathStd = 0;
+  bioState.restingBreathStd = 0;
   bioState.warningHint = '';
 }
 

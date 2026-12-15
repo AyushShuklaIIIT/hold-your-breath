@@ -22,6 +22,8 @@ export function CalibrationScreen({
     holding: Boolean(bioState.isHoldingBreath),
     blinking: Boolean(bioState.isBlinking),
     pulseBpm: Math.round(bioState.pulseBpm || 0),
+    rawBreathStd: bioState.rawBreathStd || 0,
+    restingBreathStd: bioState.restingBreathStd || 0,
   }));
   const [hintBanner, setHintBanner] = useState(
     bioState.warningHint ||
@@ -64,15 +66,21 @@ export function CalibrationScreen({
       const nextHolding = Boolean(bioState.isHoldingBreath);
       const nextBlinking = Boolean(bioState.isBlinking);
       const nextPulse = Math.round(bioState.pulseBpm || 0);
+      const nextRawStd = Number((bioState.rawBreathStd || 0).toFixed(3));
+      const nextBaseStd = Number((bioState.restingBreathStd || 0).toFixed(3));
       setLiveTelemetry((prev) =>
         prev.holding === nextHolding &&
         prev.blinking === nextBlinking &&
-        prev.pulseBpm === nextPulse
+        prev.pulseBpm === nextPulse &&
+        prev.rawBreathStd === nextRawStd &&
+        prev.restingBreathStd === nextBaseStd
           ? prev
           : {
               holding: nextHolding,
               blinking: nextBlinking,
               pulseBpm: nextPulse,
+              rawBreathStd: nextRawStd,
+              restingBreathStd: nextBaseStd,
             },
       );
 
@@ -274,6 +282,13 @@ export function CalibrationScreen({
             </span>
           </div>
         </div>
+
+        {isLive ? (
+          <div className="calib-signal-diag">
+            SIGNAL STD: {liveTelemetry.rawBreathStd.toFixed(3)} / BASE:{' '}
+            {liveTelemetry.restingBreathStd.toFixed(3)}
+          </div>
+        ) : null}
 
         <div
           className={`calib-hint-banner${ready ? ' is-ready' : ' is-warn'}`}

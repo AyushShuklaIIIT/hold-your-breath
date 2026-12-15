@@ -16,7 +16,9 @@ function readHudSnapshot() {
     excessiveMotion: bioState.excessiveMotion,
     oxygen: Math.round(gameState.oxygen),
     stalkerState: gameState.stalkerState,
-    pointerLocked: gameState.pointerLocked,
+    pointerLocked: Boolean(
+      gameState.pointerLocked || document.pointerLockElement,
+    ),
     forcedGaspActive: gameState.forcedGaspActive,
     isHiding: gameState.isHiding,
     heardAlert: gameState.heardAlert,
