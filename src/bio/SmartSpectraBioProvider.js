@@ -7,17 +7,22 @@ import {
 import { decodeMetrics } from '@smartspectra/node-sdk/messages';
 import { bioState, resetTransientBioState } from './bioState.js';
 
-const BREATH_WINDOW_SIZE = 30;
+const BREATH_WINDOW_SIZE = 16;
 const BREATH_SMOOTH_SIZE = 3;
-const MIN_BREATH_SAMPLES = 12;
-const DEFAULT_RESTING_BREATH_STD = 0.35;
-const MIN_RESTING_BREATH_STD = 0.12;
-const MAX_RESTING_BREATH_STD = 2.5;
-const HOLD_ENTER_RATIO = 0.42;
-const HOLD_EXIT_RATIO = 0.72;
-const HOLD_ENTER_FLOOR_STD = 0.06;
-const HOLD_EXIT_FLOOR_STD = 0.11;
-const HOLD_DWELL_MS = 350;
+const MIN_BREATH_SAMPLES = 10;
+const DEFAULT_RESTING_BREATH_STD = 0.36;
+const MIN_RESTING_BREATH_STD = 0.25;
+const MAX_RESTING_BREATH_STD = 0.5;
+const BASELINE_UPDATE_MIN_STD = 0.16;
+const BASELINE_UPDATE_MAX_STD = 0.55;
+const HOLD_ENTER_MAX_STD = 0.12;
+const HOLD_ENTER_MAX_RANGE = 0.36;
+const HOLD_DWELL_MS = 200;
+const HOLD_DEBOUNCED_EXIT_STD = 0.18;
+const HOLD_DEBOUNCED_EXIT_RANGE = 0.5;
+const HOLD_RELEASE_DWELL_MS = 220;
+const HOLD_INSTANT_EXIT_STD = 0.28;
+const HOLD_INSTANT_EXIT_RANGE = 0.75;
 const GASP_SPIKE_STD = 1.25;
 const GASP_HOLD_MS = 600;
 const BLINK_PULSE_MS = 180;
@@ -49,6 +54,7 @@ export class SmartSpectraBioProvider {
   #breathCount = 0;
   #restingBreathStd = DEFAULT_RESTING_BREATH_STD;
   #holdCandidateSinceMs = 0;
+  #releaseStartMs = 0;
   #prevMean = 0;
   #gaspHoldUntilMs = 0;
 
@@ -61,8 +67,15 @@ export class SmartSpectraBioProvider {
   #ownedStream = null;
   #selectedDeviceId = null;
   #lastUpper = 0;
+  #windowRange = 0;
   #lastValidationCode = 0;
   #lastDebugLogAt = 0;
+  #camVideoEl = null;
+  #rvfcHandle = null;
+  #camFps = 0;
+  #driverFps = 0;
+  #camFpsFrames = 0;
+  #camFpsWindowStart = 0;
 
   constructor({ onFallback } = {}) {
     this.#onFallback = typeof onFallback === 'function' ? onFallback : null;
@@ -112,6 +125,7 @@ export class SmartSpectraBioProvider {
       this.#ownedStream = stream;
       bioState.cameraStream = stream;
       bioState.warningHint = 'Center your face and upper chest in the frame.';
+      this.#startCamFpsMonitor(stream);
 
       if (!this.#sdk) {
         this.#sdk = new SmartSpectraSDK({
@@ -119,7 +133,6 @@ export class SmartSpectraBioProvider {
           enableTelemetry: false,
           requestedMetrics: [
             MetricType.CHEST_BREATHING,
-            MetricType.BREATHING_RATE,
             MetricType.BLINKING,
             MetricType.TALKING,
             MetricType.PULSE_RATE,
@@ -156,6 +169,7 @@ export class SmartSpectraBioProvider {
     this.#stoppedManually = true;
     this.#running = false;
     this.#clearTimers();
+    this.#stopCamFpsMonitor();
     this.#resetSignalState();
 
     if (this.#sdk) {
@@ -176,6 +190,7 @@ export class SmartSpectraBioProvider {
     this.#running = false;
     this.#starting = false;
     this.#clearTimers();
+    this.#stopCamFpsMonitor();
     this.#resetSignalState();
 
     if (this.#sdk) {
@@ -391,16 +406,24 @@ export class SmartSpectraBioProvider {
       bioState.isHoldingBreath = false;
       bioState.rawBreathStd = 0;
       bioState.restingBreathStd = this.#restingBreathStd;
+      this.#windowRange = 0;
       this.#prevMean = smoothed;
       this.#holdCandidateSinceMs = 0;
       return;
     }
 
     let sum = 0;
+    let minSample = this.#breathRing[0];
+    let maxSample = this.#breathRing[0];
     for (let i = 0; i < this.#breathCount; i += 1) {
-      sum += this.#breathRing[i];
+      const sample = this.#breathRing[i];
+      sum += sample;
+      if (sample < minSample) minSample = sample;
+      if (sample > maxSample) maxSample = sample;
     }
     const mean = sum / this.#breathCount;
+    const windowRange = maxSample - minSample;
+    this.#windowRange = windowRange;
 
     let sqDiff = 0;
     for (let i = 0; i < this.#breathCount; i += 1) {
@@ -414,10 +437,15 @@ export class SmartSpectraBioProvider {
     const deltaFromPrev = Math.abs(smoothed - this.#prevMean);
     this.#prevMean = mean;
 
-    // Detect genuine sharp gasp spikes relative to the player's resting baseline
+    // Detect genuine sharp gasp spikes without letting minor jitter bypass unlatch debounce
+    const canBreakHoldOnGasp =
+      !bioState.isHoldingBreath ||
+      stdDev >= HOLD_INSTANT_EXIT_STD ||
+      deltaFromPrev >= 0.65;
     if (
-      stdDev >= Math.max(GASP_SPIKE_STD, this.#restingBreathStd * 2.4) ||
-      deltaFromPrev >= Math.max(1.2, this.#restingBreathStd * 3.8)
+      canBreakHoldOnGasp &&
+      (stdDev >= Math.max(GASP_SPIKE_STD, this.#restingBreathStd * 2.4) ||
+        deltaFromPrev >= Math.max(1.2, this.#restingBreathStd * 3.8))
     ) {
       this.#gaspHoldUntilMs = now + GASP_HOLD_MS;
       this.#holdCandidateSinceMs = 0;
@@ -426,6 +454,7 @@ export class SmartSpectraBioProvider {
     if (now < this.#gaspHoldUntilMs) {
       bioState.breathMotion = 1.0;
       bioState.isHoldingBreath = false;
+      this.#releaseStartMs = 0;
       return;
     }
 
@@ -435,13 +464,11 @@ export class SmartSpectraBioProvider {
     );
     bioState.breathMotion = normalized;
 
-    // Slowly adapt baseline during normal calm breathing (never drift to zero)
+    // Keep resting baseline anchored to calm breathing only
     if (
       !bioState.isHoldingBreath &&
-      normalized >= 0.22 &&
-      normalized <= 0.72 &&
-      stdDev >= MIN_RESTING_BREATH_STD &&
-      stdDev <= MAX_RESTING_BREATH_STD
+      stdDev >= BASELINE_UPDATE_MIN_STD &&
+      stdDev <= BASELINE_UPDATE_MAX_STD
     ) {
       this.#restingBreathStd = Math.max(
         MIN_RESTING_BREATH_STD,
@@ -450,31 +477,48 @@ export class SmartSpectraBioProvider {
           this.#restingBreathStd * 0.96 + stdDev * 0.04,
         ),
       );
+      bioState.restingBreathStd = this.#restingBreathStd;
     }
 
-    const enterThreshold = Math.max(
-      HOLD_ENTER_FLOOR_STD,
-      HOLD_ENTER_RATIO * this.#restingBreathStd,
-    );
-    const exitThreshold = Math.max(
-      HOLD_EXIT_FLOOR_STD,
-      HOLD_EXIT_RATIO * this.#restingBreathStd,
-    );
-
     if (bioState.isHoldingBreath) {
-      if (stdDev > exitThreshold) {
+      if (
+        stdDev >= HOLD_INSTANT_EXIT_STD ||
+        windowRange >= HOLD_INSTANT_EXIT_RANGE
+      ) {
         bioState.isHoldingBreath = false;
         this.#holdCandidateSinceMs = 0;
+        this.#releaseStartMs = 0;
+      } else if (
+        stdDev >= HOLD_DEBOUNCED_EXIT_STD ||
+        windowRange >= HOLD_DEBOUNCED_EXIT_RANGE
+      ) {
+        if (this.#releaseStartMs === 0) {
+          this.#releaseStartMs = now;
+        }
+        if (now - this.#releaseStartMs >= HOLD_RELEASE_DWELL_MS) {
+          bioState.isHoldingBreath = false;
+          this.#holdCandidateSinceMs = 0;
+          this.#releaseStartMs = 0;
+        }
+      } else {
+        this.#releaseStartMs = 0;
       }
-    } else if (stdDev <= enterThreshold) {
+    } else if (
+      stdDev <= HOLD_ENTER_MAX_STD &&
+      windowRange <= HOLD_ENTER_MAX_RANGE
+    ) {
+      this.#releaseStartMs = 0;
       if (this.#holdCandidateSinceMs === 0) {
         this.#holdCandidateSinceMs = now;
       }
       if (now - this.#holdCandidateSinceMs >= HOLD_DWELL_MS) {
         bioState.isHoldingBreath = true;
+        this.#holdCandidateSinceMs = 0;
+        this.#releaseStartMs = 0;
       }
     } else {
       this.#holdCandidateSinceMs = 0;
+      this.#releaseStartMs = 0;
     }
   }
 
@@ -552,14 +596,85 @@ export class SmartSpectraBioProvider {
     bioState.rawBreathStd = 0;
     bioState.restingBreathStd = 0;
     this.#holdCandidateSinceMs = 0;
+    this.#releaseStartMs = 0;
     this.#prevMean = 0;
     this.#gaspHoldUntilMs = 0;
     this.#lastUpper = 0;
+    this.#windowRange = 0;
     this.#lastValidationCode = 0;
     this.#lastDebugLogAt = 0;
     this.#prevPacketBlink = false;
     this.#noFaceActive = true;
     this.#firstValidFaceAt = 0;
+  }
+
+  #startCamFpsMonitor(stream) {
+    this.#stopCamFpsMonitor();
+    const rawFps = stream.getVideoTracks()[0]?.getSettings?.()?.frameRate;
+    this.#driverFps =
+      typeof rawFps === 'number' && Number.isFinite(rawFps)
+        ? Math.round(rawFps)
+        : 0;
+    this.#camFps = 0;
+    this.#camFpsFrames = 0;
+    this.#camFpsWindowStart = performance.now();
+
+    if (typeof document === 'undefined') return;
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.style.position = 'fixed';
+    video.style.top = '0';
+    video.style.left = '0';
+    video.style.width = '1px';
+    video.style.height = '1px';
+    video.style.opacity = '0.001';
+    video.style.pointerEvents = 'none';
+    video.style.zIndex = '-1';
+    document.body?.appendChild(video);
+    video.srcObject = stream;
+    video.play().catch(() => {});
+    this.#camVideoEl = video;
+
+    if (typeof video.requestVideoFrameCallback !== 'function') return;
+
+    const onFrame = (now) => {
+      if (this.#stoppedManually || this.#camVideoEl !== video) return;
+      this.#camFpsFrames += 1;
+      const elapsed = now - this.#camFpsWindowStart;
+      if (elapsed >= 500) {
+        this.#camFps = Math.round((this.#camFpsFrames * 1000) / elapsed);
+        this.#camFpsFrames = 0;
+        this.#camFpsWindowStart = now;
+      }
+      this.#rvfcHandle = video.requestVideoFrameCallback(onFrame);
+    };
+
+    this.#rvfcHandle = video.requestVideoFrameCallback(onFrame);
+  }
+
+  #stopCamFpsMonitor() {
+    if (this.#camVideoEl) {
+      if (
+        this.#rvfcHandle !== null &&
+        typeof this.#camVideoEl.cancelVideoFrameCallback === 'function'
+      ) {
+        this.#camVideoEl.cancelVideoFrameCallback(this.#rvfcHandle);
+      }
+      try {
+        this.#camVideoEl.pause();
+      } catch {
+        // Ignore pause errors on detached element
+      }
+      this.#camVideoEl.srcObject = null;
+      this.#camVideoEl.remove();
+      this.#camVideoEl = null;
+    }
+    this.#rvfcHandle = null;
+    this.#camFps = 0;
+    this.#driverFps = 0;
+    this.#camFpsFrames = 0;
+    this.#camFpsWindowStart = 0;
   }
 
   #maybeLogBioDebug(now) {
@@ -569,8 +684,11 @@ export class SmartSpectraBioProvider {
       '[BIO-DEBUG]',
       JSON.stringify({
         t: Math.round(now),
+        camFps: this.#camFps,
+        driverFps: this.#driverFps,
         upper: Number(this.#lastUpper.toFixed(4)),
         std: Number(bioState.rawBreathStd.toFixed(4)),
+        range: Number(this.#windowRange.toFixed(3)),
         base: Number(bioState.restingBreathStd.toFixed(4)),
         motion: Number(bioState.breathMotion.toFixed(3)),
         hold: bioState.isHoldingBreath,

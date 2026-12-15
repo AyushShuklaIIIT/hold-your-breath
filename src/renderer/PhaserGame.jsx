@@ -37,16 +37,20 @@ export function PhaserGame({
 
     const game = new Phaser.Game({
       type: Phaser.AUTO,
-      width: 1280,
-      height: 720,
+      width: 640,
+      height: 360,
       parent: container,
       backgroundColor: '#030508',
       pixelArt: true,
+      antialias: false,
       scale: {
-        mode: Phaser.Scale.FIT,
+        mode: Phaser.Scale.ENVELOP,
         autoCenter: Phaser.Scale.CENTER_BOTH,
+        zoom: 1,
       },
       render: {
+        antialias: false,
+        pixelArt: true,
         maxLights: 10,
         powerPreference: 'high-performance',
       },

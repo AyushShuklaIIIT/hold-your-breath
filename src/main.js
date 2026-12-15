@@ -84,17 +84,41 @@ const createWindow = () => {
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
+const ALLOWED_PERMISSIONS = new Set(['media', 'pointerLock', 'fullscreen']);
+
+function isAllowedAppOrigin(rawOrigin) {
+  if (typeof rawOrigin !== 'string' || rawOrigin.length === 0) return false;
+  if (rawOrigin === 'file://' || rawOrigin.startsWith('file://')) return true;
+  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
+    try {
+      const targetOrigin = new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL).origin;
+      return new URL(rawOrigin).origin === targetOrigin;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler(
     (webContents, permission, callback) => {
-      if (
-        permission === 'media' &&
-        BrowserWindow.fromWebContents(webContents)
-      ) {
-        callback(true);
-        return;
+      callback(
+        ALLOWED_PERMISSIONS.has(permission) &&
+          Boolean(BrowserWindow.fromWebContents(webContents)),
+      );
+    },
+  );
+  session.defaultSession.setPermissionCheckHandler(
+    (webContents, permission, requestingOrigin) => {
+      if (!ALLOWED_PERMISSIONS.has(permission)) return false;
+      if (webContents) {
+        return (
+          Boolean(BrowserWindow.fromWebContents(webContents)) &&
+          isAllowedAppOrigin(requestingOrigin || webContents.getURL())
+        );
       }
-      callback(false);
+      return isAllowedAppOrigin(requestingOrigin);
     },
   );
 

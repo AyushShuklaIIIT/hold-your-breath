@@ -35,6 +35,7 @@ body,
 
 .phaser-container canvas {
   display: block;
+  image-rendering: pixelated;
 }
 
 .visor-hud {
@@ -51,6 +52,7 @@ body,
 .visor-glow-frame {
   position: absolute;
   inset: 0;
+  box-sizing: border-box;
   pointer-events: none;
   z-index: 1;
   border: 2px solid rgba(186, 230, 253, 0.16);
@@ -58,7 +60,7 @@ body,
 }
 
 .visor-live-mode .visor-glow-frame {
-  border: 14px solid rgba(184, 228, 255, 0.24);
+  border: 24px solid rgba(184, 228, 255, 0.52);
 }
 
 .visor-low-o2 .visor-glow-frame {
@@ -66,7 +68,7 @@ body,
 }
 
 .visor-live-mode.visor-low-o2 .visor-glow-frame {
-  border: 14px solid rgba(248, 113, 113, 0.45);
+  border: 24px solid rgba(248, 113, 113, 0.52);
 }
 
 .visor-top-row {
