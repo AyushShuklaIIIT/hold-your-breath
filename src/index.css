@@ -595,12 +595,27 @@ body,
 }
 
 .title-footer-controls {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px 28px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(168, 162, 152, 0.14);
+}
+
+.title-footer-left {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 28px;
-  padding-top: 12px;
-  border-top: 1px solid rgba(168, 162, 152, 0.14);
+}
+
+.title-footer-hint {
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  color: rgba(140, 134, 126, 0.85);
 }
 
 .title-inline-toggle {
@@ -804,6 +819,29 @@ body,
   );
 }
 
+.calibration-screen {
+  background: radial-gradient(
+    circle at 50% 42%,
+    #070709 0%,
+    #040405 68%,
+    #020203 100%
+  );
+}
+
+.calib-scanlines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background: repeating-linear-gradient(
+    0deg,
+    rgba(0, 0, 0, 0.24) 0px,
+    rgba(0, 0, 0, 0.24) 1px,
+    transparent 1px,
+    transparent 2px
+  );
+}
+
 .calibration-panel {
   position: relative;
   z-index: 2;
@@ -812,11 +850,10 @@ body,
   max-height: 100%;
   overflow-y: auto;
   padding: 18px 24px;
-  background: rgba(6, 7, 10, 0.9);
-  border-left: 2px solid rgba(163, 51, 44, 0.65);
-  border-top: 1px solid rgba(168, 162, 152, 0.14);
-  border-right: 1px solid rgba(168, 162, 152, 0.1);
-  border-bottom: 1px solid rgba(168, 162, 152, 0.14);
+  background: rgba(5, 5, 7, 0.94);
+  border: 1px solid rgba(168, 162, 152, 0.16);
+  border-top: 1px solid rgba(159, 43, 37, 0.72);
+  border-left: 2px solid rgba(159, 43, 37, 0.78);
 }
 
 .calib-header-row {
@@ -826,6 +863,8 @@ body,
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(168, 162, 152, 0.12);
 }
 
 .screen-eyebrow,
@@ -841,6 +880,9 @@ body,
   font-size: 20px;
   letter-spacing: 0.16em;
   color: #e6e0d4;
+  text-shadow:
+    -1px 0 rgba(168, 42, 36, 0.55),
+    1px 0 rgba(180, 196, 204, 0.28);
 }
 
 .calib-status-badge {
@@ -852,31 +894,29 @@ body,
 }
 
 .calib-status-badge.is-calibrating {
-  background: rgba(58, 28, 16, 0.55);
-  border-color: rgba(251, 191, 36, 0.55);
+  background: rgba(36, 12, 10, 0.72);
+  border-color: rgba(163, 51, 44, 0.72);
   color: #fde68a;
 }
 
 .calib-status-badge.is-locked {
-  background: rgba(16, 48, 30, 0.62);
+  background: rgba(12, 32, 20, 0.72);
   border-color: rgba(74, 222, 128, 0.65);
   color: #4ade80;
 }
 
 .calib-status-badge.is-keyboard {
-  background: rgba(24, 26, 32, 0.72);
+  background: rgba(14, 14, 18, 0.85);
   color: rgba(212, 206, 196, 0.85);
 }
 
 .calibration-visor-light {
   position: absolute;
   inset: 0;
+  box-sizing: border-box;
   pointer-events: none;
   z-index: 1;
-  border: 22px solid #b8e4ff;
-  box-shadow:
-    inset 0 0 150px rgba(184, 228, 255, 0.78),
-    inset 0 0 48px rgba(224, 244, 255, 0.88);
+  border: 24px solid #b8e4ff;
 }
 
 .calib-camera-stage {
@@ -886,8 +926,8 @@ body,
   aspect-ratio: 4 / 3;
   margin: 0 auto;
   overflow: hidden;
-  background: #04060a;
-  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #030305;
+  border: 1px solid rgba(168, 162, 152, 0.22);
 }
 
 .calib-video {
@@ -986,14 +1026,13 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-.calib-signal-diag {
-  max-width: 390px;
-  margin: 6px auto 0;
-  font-size: 10px;
-  letter-spacing: 0.12em;
-  color: rgba(168, 162, 152, 0.72);
-  text-align: center;
-  font-variant-numeric: tabular-nums;
+.calib-action-dash {
+  color: #b83a32;
+  font-weight: 700;
+}
+
+.calib-action-btn {
+  gap: 8px;
 }
 
 .calib-hint-banner.is-ready {
@@ -1031,7 +1070,7 @@ body,
 
 .calib-warmup-fill {
   height: 100%;
-  background: linear-gradient(90deg, #7f2520, #bae6fd);
+  background: linear-gradient(90deg, #6e1f1a, #b83a32);
   transition: width 0.12s ease;
 }
 

@@ -1,6 +1,7 @@
 import {
   MetricType,
   SmartSpectraErrorCode,
+  SmartSpectraLogLevel,
   SmartSpectraSDK,
   ValidationCode,
 } from '@smartspectra/node-sdk/renderer';
@@ -66,16 +67,6 @@ export class SmartSpectraBioProvider {
   #firstValidFaceAt = 0;
   #ownedStream = null;
   #selectedDeviceId = null;
-  #lastUpper = 0;
-  #windowRange = 0;
-  #lastValidationCode = 0;
-  #lastDebugLogAt = 0;
-  #camVideoEl = null;
-  #rvfcHandle = null;
-  #camFps = 0;
-  #driverFps = 0;
-  #camFpsFrames = 0;
-  #camFpsWindowStart = 0;
 
   constructor({ onFallback } = {}) {
     this.#onFallback = typeof onFallback === 'function' ? onFallback : null;
@@ -125,12 +116,12 @@ export class SmartSpectraBioProvider {
       this.#ownedStream = stream;
       bioState.cameraStream = stream;
       bioState.warningHint = 'Center your face and upper chest in the frame.';
-      this.#startCamFpsMonitor(stream);
 
       if (!this.#sdk) {
         this.#sdk = new SmartSpectraSDK({
           apiKey,
           enableTelemetry: false,
+          logLevel: SmartSpectraLogLevel?.kError ?? 3,
           requestedMetrics: [
             MetricType.CHEST_BREATHING,
             MetricType.BLINKING,
@@ -169,7 +160,6 @@ export class SmartSpectraBioProvider {
     this.#stoppedManually = true;
     this.#running = false;
     this.#clearTimers();
-    this.#stopCamFpsMonitor();
     this.#resetSignalState();
 
     if (this.#sdk) {
@@ -190,7 +180,6 @@ export class SmartSpectraBioProvider {
     this.#running = false;
     this.#starting = false;
     this.#clearTimers();
-    this.#stopCamFpsMonitor();
     this.#resetSignalState();
 
     if (this.#sdk) {
@@ -303,7 +292,6 @@ export class SmartSpectraBioProvider {
     sdk.on('validationStatus', (code, _ts, hint) => {
       if (this.#stoppedManually) return;
       const now = performance.now();
-      this.#lastValidationCode = code;
       const cleanedHint = sanitizeCopy(hint);
 
       if (code === ValidationCode.kOk) {
@@ -349,7 +337,6 @@ export class SmartSpectraBioProvider {
       this.#processBreathing(m, now);
       this.#processFace(m);
       this.#processPulse(m);
-      this.#maybeLogBioDebug(now);
     });
 
     sdk.on('error', (code, message) => {
@@ -380,7 +367,6 @@ export class SmartSpectraBioProvider {
 
     const latest = upperTrace.at(-1)?.value;
     if (typeof latest !== 'number' || !Number.isFinite(latest)) return;
-    this.#lastUpper = latest;
 
     // Smooth single-frame webcam noise with a 3-sample moving average first
     this.#smoothRing[this.#smoothIndex] = latest;
@@ -406,7 +392,6 @@ export class SmartSpectraBioProvider {
       bioState.isHoldingBreath = false;
       bioState.rawBreathStd = 0;
       bioState.restingBreathStd = this.#restingBreathStd;
-      this.#windowRange = 0;
       this.#prevMean = smoothed;
       this.#holdCandidateSinceMs = 0;
       return;
@@ -423,7 +408,6 @@ export class SmartSpectraBioProvider {
     }
     const mean = sum / this.#breathCount;
     const windowRange = maxSample - minSample;
-    this.#windowRange = windowRange;
 
     let sqDiff = 0;
     for (let i = 0; i < this.#breathCount; i += 1) {
@@ -599,105 +583,9 @@ export class SmartSpectraBioProvider {
     this.#releaseStartMs = 0;
     this.#prevMean = 0;
     this.#gaspHoldUntilMs = 0;
-    this.#lastUpper = 0;
-    this.#windowRange = 0;
-    this.#lastValidationCode = 0;
-    this.#lastDebugLogAt = 0;
     this.#prevPacketBlink = false;
     this.#noFaceActive = true;
     this.#firstValidFaceAt = 0;
-  }
-
-  #startCamFpsMonitor(stream) {
-    this.#stopCamFpsMonitor();
-    const rawFps = stream.getVideoTracks()[0]?.getSettings?.()?.frameRate;
-    this.#driverFps =
-      typeof rawFps === 'number' && Number.isFinite(rawFps)
-        ? Math.round(rawFps)
-        : 0;
-    this.#camFps = 0;
-    this.#camFpsFrames = 0;
-    this.#camFpsWindowStart = performance.now();
-
-    if (typeof document === 'undefined') return;
-    const video = document.createElement('video');
-    video.muted = true;
-    video.playsInline = true;
-    video.style.position = 'fixed';
-    video.style.top = '0';
-    video.style.left = '0';
-    video.style.width = '1px';
-    video.style.height = '1px';
-    video.style.opacity = '0.001';
-    video.style.pointerEvents = 'none';
-    video.style.zIndex = '-1';
-    document.body?.appendChild(video);
-    video.srcObject = stream;
-    video.play().catch(() => {});
-    this.#camVideoEl = video;
-
-    if (typeof video.requestVideoFrameCallback !== 'function') return;
-
-    const onFrame = (now) => {
-      if (this.#stoppedManually || this.#camVideoEl !== video) return;
-      this.#camFpsFrames += 1;
-      const elapsed = now - this.#camFpsWindowStart;
-      if (elapsed >= 500) {
-        this.#camFps = Math.round((this.#camFpsFrames * 1000) / elapsed);
-        this.#camFpsFrames = 0;
-        this.#camFpsWindowStart = now;
-      }
-      this.#rvfcHandle = video.requestVideoFrameCallback(onFrame);
-    };
-
-    this.#rvfcHandle = video.requestVideoFrameCallback(onFrame);
-  }
-
-  #stopCamFpsMonitor() {
-    if (this.#camVideoEl) {
-      if (
-        this.#rvfcHandle !== null &&
-        typeof this.#camVideoEl.cancelVideoFrameCallback === 'function'
-      ) {
-        this.#camVideoEl.cancelVideoFrameCallback(this.#rvfcHandle);
-      }
-      try {
-        this.#camVideoEl.pause();
-      } catch {
-        // Ignore pause errors on detached element
-      }
-      this.#camVideoEl.srcObject = null;
-      this.#camVideoEl.remove();
-      this.#camVideoEl = null;
-    }
-    this.#rvfcHandle = null;
-    this.#camFps = 0;
-    this.#driverFps = 0;
-    this.#camFpsFrames = 0;
-    this.#camFpsWindowStart = 0;
-  }
-
-  #maybeLogBioDebug(now) {
-    if (now - this.#lastDebugLogAt < 500) return;
-    this.#lastDebugLogAt = now;
-    console.log(
-      '[BIO-DEBUG]',
-      JSON.stringify({
-        t: Math.round(now),
-        camFps: this.#camFps,
-        driverFps: this.#driverFps,
-        upper: Number(this.#lastUpper.toFixed(4)),
-        std: Number(bioState.rawBreathStd.toFixed(4)),
-        range: Number(this.#windowRange.toFixed(3)),
-        base: Number(bioState.restingBreathStd.toFixed(4)),
-        motion: Number(bioState.breathMotion.toFixed(3)),
-        hold: bioState.isHoldingBreath,
-        blink: bioState.blinkCount,
-        talk: bioState.isTalking,
-        bpm: Math.round(bioState.pulseBpm),
-        val: this.#lastValidationCode,
-      }),
-    );
   }
 
   #triggerFallback(reason) {

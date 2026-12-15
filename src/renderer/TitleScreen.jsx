@@ -80,40 +80,44 @@ export function TitleScreen({
         </nav>
 
         <footer className="title-footer-controls">
-          <button
-            type="button"
-            className="title-inline-toggle"
-            onClick={handleToggleInputMode}
-          >
-            <span className="footer-label">INPUT:</span>{' '}
-            <span className={isCamera ? 'footer-val-alert' : 'footer-val'}>
-              {isCamera ? 'CAMERA' : 'KEYBOARD'}
-            </span>
-          </button>
+          <div className="title-footer-left">
+            <button
+              type="button"
+              className="title-inline-toggle"
+              onClick={handleToggleInputMode}
+            >
+              <span className="footer-label">INPUT:</span>{' '}
+              <span className={isCamera ? 'footer-val-alert' : 'footer-val'}>
+                {isCamera ? 'CAMERA' : 'KEYBOARD'}
+              </span>
+            </button>
 
-          <div className="title-volume-control">
-            <label htmlFor="title-master-volume" className="footer-label">
-              VOLUME
-            </label>
-            <div className="horror-slider-wrap">
-              <div
-                className="horror-slider-fill"
-                style={{ width: `${volumePercent}%` }}
-                aria-hidden="true"
-              />
-              <input
-                id="title-master-volume"
-                type="range"
-                min="0"
-                max="1"
-                step="0.01"
-                value={masterVolume}
-                onChange={(e) => onChangeMasterVolume(Number(e.target.value))}
-                className="horror-slider-input"
-              />
+            <div className="title-volume-control">
+              <label htmlFor="title-master-volume" className="footer-label">
+                VOLUME
+              </label>
+              <div className="horror-slider-wrap">
+                <div
+                  className="horror-slider-fill"
+                  style={{ width: `${volumePercent}%` }}
+                  aria-hidden="true"
+                />
+                <input
+                  id="title-master-volume"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  value={masterVolume}
+                  onChange={(e) => onChangeMasterVolume(Number(e.target.value))}
+                  className="horror-slider-input"
+                />
+              </div>
+              <span className="footer-val volume-pct">{volumePercent}%</span>
             </div>
-            <span className="footer-val volume-pct">{volumePercent}%</span>
           </div>
+
+          <span className="title-footer-hint">F11 FULLSCREEN</span>
         </footer>
       </div>
 

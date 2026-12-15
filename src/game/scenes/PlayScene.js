@@ -258,10 +258,6 @@ export class PlayScene extends Phaser.Scene {
       'pointerlockchange',
       this.#onDocumentPointerLockChange,
     );
-    document.addEventListener(
-      'pointerlockerror',
-      this.#onDocumentPointerLockError,
-    );
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.#onShutdown, this);
   }
@@ -1525,7 +1521,6 @@ export class PlayScene extends Phaser.Scene {
   }
 
   #onCanvasClick = () => {
-    console.log('[LOCK-DEBUG] canvas click');
     this.#unlockAudio();
     if (gameState.paused || gameState.caught || gameState.escaped) return;
     const canvas = this.game?.canvas;
@@ -1533,30 +1528,15 @@ export class PlayScene extends Phaser.Scene {
     try {
       const lockPromise = canvas.requestPointerLock?.();
       if (lockPromise && typeof lockPromise.catch === 'function') {
-        lockPromise.catch((err) => {
-          console.log(
-            '[LOCK-DEBUG] requestPointerLock rejected:',
-            err?.message || err,
-          );
-        });
+        lockPromise.catch(() => {});
       }
-    } catch (err) {
-      console.log(
-        '[LOCK-DEBUG] requestPointerLock rejected:',
-        err?.message || err,
-      );
+    } catch {
+      // Ignore transient pointer lock rejections right after ESC
     }
   };
 
   #onDocumentPointerLockChange = () => {
     gameState.pointerLocked = Boolean(document.pointerLockElement);
-    console.log(
-      `[LOCK-DEBUG] pointerlockchange locked=${gameState.pointerLocked}`,
-    );
-  };
-
-  #onDocumentPointerLockError = () => {
-    console.log('[LOCK-DEBUG] pointerlockerror');
   };
 
   #onPointerMove(pointer) {
@@ -1609,10 +1589,6 @@ export class PlayScene extends Phaser.Scene {
     document.removeEventListener(
       'pointerlockchange',
       this.#onDocumentPointerLockChange,
-    );
-    document.removeEventListener(
-      'pointerlockerror',
-      this.#onDocumentPointerLockError,
     );
     this.input.off(Phaser.Input.Events.POINTER_UP, this.#onPointerUp, this);
     this.input.off(Phaser.Input.Events.POINTER_MOVE, this.#onPointerMove, this);

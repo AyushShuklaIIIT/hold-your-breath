@@ -22,8 +22,6 @@ export function CalibrationScreen({
     holding: Boolean(bioState.isHoldingBreath),
     blinking: Boolean(bioState.isBlinking),
     pulseBpm: Math.round(bioState.pulseBpm || 0),
-    rawBreathStd: bioState.rawBreathStd || 0,
-    restingBreathStd: bioState.restingBreathStd || 0,
   }));
   const [hintBanner, setHintBanner] = useState(
     bioState.warningHint ||
@@ -66,21 +64,15 @@ export function CalibrationScreen({
       const nextHolding = Boolean(bioState.isHoldingBreath);
       const nextBlinking = Boolean(bioState.isBlinking);
       const nextPulse = Math.round(bioState.pulseBpm || 0);
-      const nextRawStd = Number((bioState.rawBreathStd || 0).toFixed(3));
-      const nextBaseStd = Number((bioState.restingBreathStd || 0).toFixed(3));
       setLiveTelemetry((prev) =>
         prev.holding === nextHolding &&
         prev.blinking === nextBlinking &&
-        prev.pulseBpm === nextPulse &&
-        prev.rawBreathStd === nextRawStd &&
-        prev.restingBreathStd === nextBaseStd
+        prev.pulseBpm === nextPulse
           ? prev
           : {
               holding: nextHolding,
               blinking: nextBlinking,
               pulseBpm: nextPulse,
-              rawBreathStd: nextRawStd,
-              restingBreathStd: nextBaseStd,
             },
       );
 
@@ -174,14 +166,17 @@ export function CalibrationScreen({
 
   return (
     <div className="screen-shell calibration-screen">
-      {/* Pale-blue visor illumination frame for low-light webcam face lighting */}
-      <div className="calibration-visor-light" aria-hidden="true" />
+      <div className="calib-scanlines" aria-hidden="true" />
+      {/* Flat pale-blue visor perimeter light kept active in live mode to preserve 30 FPS */}
+      {isLive ? (
+        <div className="calibration-visor-light" aria-hidden="true" />
+      ) : null}
 
       <div className="calibration-panel">
         <div className="calib-header-row">
           <div>
             <div className="screen-eyebrow">
-              HELMET VISOR ILLUMINATION / BIOMETRIC ALIGNMENT
+              FACILITY SECTOR 04 / BIOMETRIC ALIGNMENT
             </div>
             <h2 className="calib-heading">
               {isLive ? 'BIOMETRIC SENSOR CALIBRATION' : 'VISOR CALIBRATION'}
@@ -283,13 +278,6 @@ export function CalibrationScreen({
           </div>
         </div>
 
-        {isLive ? (
-          <div className="calib-signal-diag">
-            SIGNAL STD: {liveTelemetry.rawBreathStd.toFixed(3)} / BASE:{' '}
-            {liveTelemetry.restingBreathStd.toFixed(3)}
-          </div>
-        ) : null}
-
         <div
           className={`calib-hint-banner${ready ? ' is-ready' : ' is-warn'}`}
           role="status"
@@ -315,11 +303,13 @@ export function CalibrationScreen({
         <div className="calib-actions">
           <button
             type="button"
-            className="horror-menu-item horror-menu-primary"
+            className="horror-menu-item horror-menu-primary calib-action-btn"
             disabled={!canEnter}
             onClick={onEnterFacility}
           >
-            <span className="menu-marker" aria-hidden="true" />
+            <span className="calib-action-dash" aria-hidden="true">
+              -
+            </span>
             <span>
               {canEnter
                 ? 'ENTER FACILITY'
@@ -332,10 +322,12 @@ export function CalibrationScreen({
           {!isLive ? (
             <button
               type="button"
-              className="horror-menu-item"
+              className="horror-menu-item calib-action-btn"
               onClick={onRetryCamera}
             >
-              <span className="menu-marker" aria-hidden="true" />
+              <span className="calib-action-dash" aria-hidden="true">
+                -
+              </span>
               <span>RETRY CAMERA</span>
             </button>
           ) : null}
@@ -343,10 +335,12 @@ export function CalibrationScreen({
           {cameras.length > 1 ? (
             <button
               type="button"
-              className="horror-menu-item"
+              className="horror-menu-item calib-action-btn"
               onClick={handleSwitchCamera}
             >
-              <span className="menu-marker" aria-hidden="true" />
+              <span className="calib-action-dash" aria-hidden="true">
+                -
+              </span>
               <span>SWITCH CAMERA: {currentCamLabel}</span>
             </button>
           ) : null}
@@ -354,20 +348,24 @@ export function CalibrationScreen({
           {isLive ? (
             <button
               type="button"
-              className="horror-menu-item"
+              className="horror-menu-item calib-action-btn"
               onClick={onSwitchToMock}
             >
-              <span className="menu-marker" aria-hidden="true" />
+              <span className="calib-action-dash" aria-hidden="true">
+                -
+              </span>
               <span>USE KEYBOARD INPUT</span>
             </button>
           ) : null}
 
           <button
             type="button"
-            className="horror-menu-item"
+            className="horror-menu-item calib-action-btn"
             onClick={onBackToTitle}
           >
-            <span className="menu-marker" aria-hidden="true" />
+            <span className="calib-action-dash" aria-hidden="true">
+              -
+            </span>
             <span>RETURN TO TITLE</span>
           </button>
         </div>
