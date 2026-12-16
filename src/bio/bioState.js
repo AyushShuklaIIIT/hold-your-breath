@@ -25,7 +25,7 @@ export function resetTransientBioState() {
   bioState.isBlinking = false;
   bioState.blinkCount = 0;
   bioState.isTalking = false;
-  bioState.pulseBpm = 75;
+  bioState.pulseBpm = bioState.mode === 'live' ? 0 : 75;
   bioState.excessiveMotion = false;
   bioState.rawBreathStd = 0;
   bioState.restingBreathStd = 0;
@@ -34,7 +34,7 @@ export function resetTransientBioState() {
 
 /** Restore bioState fields to resting mock-mode defaults. */
 export function resetBioState() {
-  resetTransientBioState();
-  bioState.ready = true;
   bioState.mode = 'mock';
+  bioState.ready = true;
+  resetTransientBioState();
 }

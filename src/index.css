@@ -48,6 +48,21 @@ body,
   padding: 18px 24px;
 }
 
+/* Lightweight opacity-only radial tunnel vignette for low O2 (zero CSS blur). */
+.visor-hypoxia-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(0, 0, 0, 0) 34%,
+    rgba(14, 2, 4, 0.72) 74%,
+    rgba(2, 1, 2, 0.96) 100%
+  );
+  transition: opacity 0.14s linear;
+}
+
 /* Diegetic pale-blue helmet visor inner edge border (zero blur cost over WebGL). */
 .visor-glow-frame {
   position: absolute;
@@ -233,6 +248,20 @@ body,
   gap: 10px;
 }
 
+.visor-power-notice {
+  max-width: 520px;
+  pointer-events: none;
+  padding: 9px 18px;
+  background: rgba(4, 18, 12, 0.92);
+  border: 1px solid rgba(34, 197, 94, 0.65);
+  border-left: 3px solid #22c55e;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: #bbf7d0;
+  text-align: center;
+}
+
 .visor-fallback-banner {
   max-width: 560px;
   pointer-events: none;
@@ -382,24 +411,126 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-.caught-retry {
-  margin-top: 12px;
-  padding: 7px 16px;
-  border: 1px solid rgba(248, 113, 113, 0.55);
-  background: rgba(20, 4, 6, 0.75);
-  color: #fecaca;
-  font-size: 13px;
+.debrief-card {
+  width: 100%;
+  max-width: 420px;
+  margin-top: 8px;
+  background: rgba(5, 5, 7, 0.94);
+  border: 1px solid rgba(168, 162, 152, 0.18);
+  padding: 12px 16px;
+}
+
+.debrief-tone-crimson {
+  border-top: 1px solid rgba(159, 43, 37, 0.78);
+  border-left: 2px solid rgba(159, 43, 37, 0.85);
+}
+
+.debrief-tone-emerald {
+  border-top: 1px solid rgba(34, 197, 94, 0.72);
+  border-left: 2px solid rgba(34, 197, 94, 0.8);
+}
+
+.debrief-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid rgba(168, 162, 152, 0.14);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: #e6e0d4;
+}
+
+.debrief-sector {
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  color: rgba(168, 162, 152, 0.7);
+}
+
+.debrief-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.debrief-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 12px;
   letter-spacing: 0.12em;
 }
 
-.escaped-retry {
-  margin-top: 10px;
-  padding: 7px 16px;
-  border: 1px solid rgba(74, 222, 128, 0.55);
-  background: rgba(4, 20, 12, 0.75);
-  color: #bbf7d0;
-  font-size: 13px;
-  letter-spacing: 0.12em;
+.debrief-key {
+  color: rgba(168, 162, 152, 0.78);
+}
+
+.debrief-val {
+  color: #e6e0d4;
+  font-variant-numeric: tabular-nums;
+}
+
+.debrief-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.debrief-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: rgba(8, 8, 10, 0.9);
+  border: 1px solid rgba(159, 43, 37, 0.55);
+  color: #e6e0d4;
+  font-family: inherit;
+  font-size: 12px;
+  letter-spacing: 0.16em;
+  cursor: pointer;
+}
+
+.debrief-btn:hover,
+.debrief-btn:focus-visible {
+  outline: none;
+  border-color: #b83a32;
+  color: #ffffff;
+}
+
+.debrief-btn-emerald {
+  border-color: rgba(34, 197, 94, 0.55);
+}
+
+.debrief-btn-emerald:hover,
+.debrief-btn-emerald:focus-visible {
+  border-color: #4ade80;
+  color: #f0fdf4;
+}
+
+.debrief-btn-secondary {
+  border-color: rgba(168, 162, 152, 0.28);
+  color: rgba(212, 206, 196, 0.82);
+}
+
+.debrief-btn-secondary:hover,
+.debrief-btn-secondary:focus-visible {
+  border-color: rgba(230, 224, 212, 0.65);
+  color: #f5f0e6;
+}
+
+.debrief-btn-dash {
+  color: #b83a32;
+  font-weight: 700;
+}
+
+.debrief-btn-emerald .debrief-btn-dash {
+  color: #4ade80;
 }
 
 .text-calm {

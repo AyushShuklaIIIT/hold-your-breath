@@ -209,7 +209,11 @@ export function App() {
             onRunRestarted={handleRunRestarted}
             controlsRef={phaserControlsRef}
           />
-          <HudOverlay paused={screen === 'PAUSED'} />
+          <HudOverlay
+            paused={screen === 'PAUSED'}
+            onRestartRun={handleRestartRun}
+            onQuitToTitle={handleQuitToTitle}
+          />
         </>
       ) : null}
 

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { bioState } from '../bio/bioState.js';
 import { gameState } from '../game/gameState.js';
+import { CaughtOverlay } from './CaughtOverlay.jsx';
+import { EscapedOverlay } from './EscapedOverlay.jsx';
 
 const HUD_POLL_MS = 100; // 10 Hz max React HUD polling rate
 const FALLBACK_BANNER_MS = 5000;
@@ -34,7 +36,16 @@ function readHudSnapshot() {
     compassAngleDeg: gameState.compassAngleDeg,
     compassLabel: gameState.compassLabel,
     compassDist: gameState.compassDist,
+    powerNotice: gameState.powerNotice,
     warningHint: bioState.warningHint,
+    runStats: {
+      durationSec: Number(gameState.runStats.durationSec.toFixed(1)),
+      breakersRestored: gameState.runStats.breakersRestored,
+      breakersTotal: gameState.runStats.breakersTotal,
+      peakBpm: gameState.runStats.peakBpm,
+      totalBlinks: gameState.runStats.totalBlinks,
+      longestHoldSec: Number(gameState.runStats.longestHoldSec.toFixed(1)),
+    },
   };
 }
 
@@ -65,25 +76,21 @@ function isSameSnapshot(a, b) {
     a.compassAngleDeg === b.compassAngleDeg &&
     a.compassLabel === b.compassLabel &&
     a.compassDist === b.compassDist &&
-    a.warningHint === b.warningHint
+    a.powerNotice === b.powerNotice &&
+    a.warningHint === b.warningHint &&
+    a.runStats.durationSec === b.runStats.durationSec &&
+    a.runStats.breakersRestored === b.runStats.breakersRestored &&
+    a.runStats.breakersTotal === b.runStats.breakersTotal &&
+    a.runStats.peakBpm === b.runStats.peakBpm &&
+    a.runStats.totalBlinks === b.runStats.totalBlinks &&
+    a.runStats.longestHoldSec === b.runStats.longestHoldSec
   );
-}
-
-function formatSurvivalTime(seconds) {
-  const totalTenths = Math.max(0, Math.round(seconds * 10));
-  const mins = Math.floor(totalTenths / 600);
-  const remTenths = totalTenths % 600;
-  const secs = Math.floor(remTenths / 10)
-    .toString()
-    .padStart(2, '0');
-  const tenth = remTenths % 10;
-  return `${mins}:${secs}.${tenth}`;
 }
 
 /**
  * Diegetic helmet-visor HUD overlay polling bioState and gameState at 10 Hz.
  */
-export function HudOverlay({ paused = false }) {
+export function HudOverlay({ paused = false, onRestartRun, onQuitToTitle }) {
   const [hud, setHud] = useState(readHudSnapshot);
   const [fallbackBannerActive, setFallbackBannerActive] = useState(false);
   const prevModeRef = useRef(bioState.mode);
@@ -143,6 +150,10 @@ export function HudOverlay({ paused = false }) {
             : 'BREATHING';
 
   const endScreenActive = hud.caught || hud.escaped;
+  const hypoxiaOpacity =
+    !endScreenActive && hud.oxygen < 35
+      ? Number((((35 - hud.oxygen) / 35) * 0.85).toFixed(3))
+      : 0;
 
   return (
     <div
@@ -150,6 +161,11 @@ export function HudOverlay({ paused = false }) {
         hud.mode === 'live' ? ' visor-live-mode' : ''
       }`}
     >
+      <div
+        className="visor-hypoxia-vignette"
+        style={{ opacity: hypoxiaOpacity }}
+        aria-hidden="true"
+      />
       <div className="visor-glow-frame" aria-hidden="true" />
 
       <div className="visor-top-row">
@@ -231,6 +247,12 @@ export function HudOverlay({ paused = false }) {
       </div>
 
       <div className="visor-mid-stack">
+        {!paused && !endScreenActive && hud.powerNotice ? (
+          <div className="visor-power-notice" role="status">
+            {hud.powerNotice}
+          </div>
+        ) : null}
+
         {!paused && !endScreenActive && fallbackBannerActive ? (
           <div className="visor-fallback-banner" role="alert">
             CAMERA SIGNAL LOST: KEYBOARD OVERRIDE ACTIVE [HOLD SPACE = HOLD
@@ -266,22 +288,19 @@ export function HudOverlay({ paused = false }) {
       </div>
 
       {hud.caught ? (
-        <div className="caught-overlay" role="alert">
-          <div className="caught-title">SIGNAL LOST</div>
-          <div className="caught-sub">IT FOUND YOU IN THE DARK</div>
-          <div className="caught-retry">Press R to Retry</div>
-        </div>
+        <CaughtOverlay
+          runStats={hud.runStats}
+          onRetry={onRestartRun}
+          onQuitToTitle={onQuitToTitle}
+        />
       ) : null}
 
       {hud.escaped ? (
-        <div className="escaped-overlay" role="status">
-          <div className="escaped-title">ESCAPED</div>
-          <div className="escaped-sub">POWER RESTORED. AIRLOCK SEALED.</div>
-          <div className="escaped-time">
-            SURVIVAL TIME: {formatSurvivalTime(hud.elapsedSeconds)}
-          </div>
-          <div className="escaped-retry">Press R to Play Again</div>
-        </div>
+        <EscapedOverlay
+          runStats={hud.runStats}
+          onRetry={onRestartRun}
+          onQuitToTitle={onQuitToTitle}
+        />
       ) : null}
 
       <div className="visor-bottom-hints">

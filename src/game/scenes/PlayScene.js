@@ -43,6 +43,9 @@ const STARTUP_GRACE_SECONDS = 3.0;
 const BREAKER_HOLD_SECONDS = 2.0;
 const BREAKER_INTERACT_RANGE = 2.4;
 const EXIT_REACH_RANGE = 2.0;
+const CAMERA_PUNCH_DURATION = 0.12;
+const EXHALE_GASP_HOLD_THRESHOLD = 2.0;
+const POWER_NOTICE_DURATION = 3.0;
 
 const BREATH_SPAM_WINDOW_MS = 1500;
 const BREATH_SPAM_THRESHOLD = 2; // > 2 toggles inside 1.5s triggers ragged breath
@@ -132,7 +135,16 @@ export class PlayScene extends Phaser.Scene {
     this.breakersDone = 0;
     this.activeBreakerIndex = -1;
     this.breakerHoldTimer = 0;
+    this.breakerSparks = null;
     this.exitDoor = null;
+    this.powerNoticeTimer = 0;
+    this.breathHoldDurationSec = 0;
+    this.cameraPunchTimer = 0;
+    this.exhaleGaspTimer = 0;
+    this.exhaleGaspCooldown = 0;
+    this.peakBpm = null;
+    this.totalBlinks = 0;
+    this.longestHoldSec = 0;
 
     // Pre-allocated scratch structs to keep update() allocation-free.
     this.playerSpawn = { x: 0, z: 0 };
@@ -141,8 +153,10 @@ export class PlayScene extends Phaser.Scene {
     this.investigateTarget = { x: 0, z: 0 };
     this.forwardVec = { x: 0, y: 0, z: -1 };
     this.audioInput = {
+      mode: 'mock',
       isHoldingBreath: false,
       pulseBpm: 75,
+      oxygen: 100,
       stalkerDistance: 20,
       stalkerMoving: false,
       stalkerState: 'PATROL',
@@ -189,7 +203,16 @@ export class PlayScene extends Phaser.Scene {
     this.breakersDone = 0;
     this.activeBreakerIndex = -1;
     this.breakerHoldTimer = 0;
+    this.breakerSparks = null;
     this.exitDoor = null;
+    this.powerNoticeTimer = 0;
+    this.breathHoldDurationSec = 0;
+    this.cameraPunchTimer = 0;
+    this.exhaleGaspTimer = 0;
+    this.exhaleGaspCooldown = 0;
+    this.peakBpm = null;
+    this.totalBlinks = 0;
+    this.longestHoldSec = 0;
   }
 
   create() {
@@ -285,6 +308,26 @@ export class PlayScene extends Phaser.Scene {
     if (this.heardAlertTimer > 0) {
       this.heardAlertTimer = Math.max(0, this.heardAlertTimer - dt);
     }
+    if (this.cameraPunchTimer > 0) {
+      this.cameraPunchTimer = Math.max(0, this.cameraPunchTimer - dt);
+    }
+    if (this.exhaleGaspTimer > 0) {
+      this.exhaleGaspTimer = Math.max(0, this.exhaleGaspTimer - dt);
+    }
+    if (this.exhaleGaspCooldown > 0) {
+      this.exhaleGaspCooldown = Math.max(0, this.exhaleGaspCooldown - dt);
+    }
+    if (this.powerNoticeTimer > 0) {
+      this.powerNoticeTimer = Math.max(0, this.powerNoticeTimer - dt);
+      if (this.powerNoticeTimer <= 0) {
+        gameState.powerNotice = '';
+      }
+    }
+
+    if (bioState.mode === 'live' && bioState.pulseBpm > 0) {
+      const bpm = Math.round(bioState.pulseBpm);
+      this.peakBpm = this.peakBpm === null ? bpm : Math.max(this.peakBpm, bpm);
+    }
 
     if (this.prevBioMode === 'live' && bioState.mode === 'mock') {
       this.horrorAudio.playSensorOfflineCue();
@@ -292,7 +335,13 @@ export class PlayScene extends Phaser.Scene {
     this.prevBioMode = bioState.mode;
 
     this.#updatePlayerControl(dt);
-    this.#updateFlashlightAndFill(time, dt);
+    const preStalkerDist = this.#distanceXZ(
+      this.world.camera.x,
+      this.world.camera.z,
+      this.stalkerPos.x,
+      this.stalkerPos.z,
+    );
+    this.#updateFlashlightAndFill(time, dt, preStalkerDist);
     this.#updateAntiSpam(dt, time);
     this.#updateOxygenAndFilters(dt);
     this.#updateBlinkMechanic(dt);
@@ -328,9 +377,12 @@ export class PlayScene extends Phaser.Scene {
     gameState.heardAlert = this.heardAlertTimer > 0 && !silentBreath;
     gameState.raggedBreathAlert = this.raggedBreathTimer > 0;
     gameState.elapsedSeconds = this.elapsedSeconds;
+    this.#syncRunStats();
 
+    this.audioInput.mode = bioState.mode;
     this.audioInput.isHoldingBreath = silentBreath;
     this.audioInput.pulseBpm = bioState.pulseBpm;
+    this.audioInput.oxygen = this.oxygen;
     this.audioInput.stalkerDistance = stalkerDist;
     this.audioInput.stalkerMoving = stalkerMoving;
     this.audioInput.stalkerState = this.stalkerState;
@@ -375,6 +427,7 @@ export class PlayScene extends Phaser.Scene {
     resetGameState();
     gameState.pointerLocked = wasLocked;
     gameState.breakersTotal = this.breakers.length;
+    gameState.runStats.breakersTotal = this.breakers.length;
     resetTransientBioState();
     this.input.keyboard?.resetKeys();
 
@@ -391,6 +444,14 @@ export class PlayScene extends Phaser.Scene {
     this.raggedBreathCooldown = 0;
     this.blinkDarkTimer = 0;
     this.heardAlertTimer = 0;
+    this.powerNoticeTimer = 0;
+    this.breathHoldDurationSec = 0;
+    this.cameraPunchTimer = 0;
+    this.exhaleGaspTimer = 0;
+    this.exhaleGaspCooldown = 0;
+    this.peakBpm = null;
+    this.totalBlinks = 0;
+    this.longestHoldSec = 0;
     this.wasBlinking = false;
     this.lastBlinkCount = 0;
     this.wasHoldingBreath = false;
@@ -407,14 +468,17 @@ export class PlayScene extends Phaser.Scene {
     for (let i = 0; i < this.breakers.length; i += 1) {
       const b = this.breakers[i];
       b.activated = false;
+      b.flashTimer = 0;
       b.indicator.setTint(0xef4444);
       b.light.setColor(0xef4444).setIntensity(1.4);
     }
 
+    this.breakerSparks?.killAll?.();
+
     if (this.exitDoor) {
       this.exitDoor.unlocked = false;
       this.exitDoor.statusBar.setTint(0xef4444);
-      this.exitDoor.light.setColor(0xef4444).setIntensity(1.6);
+      this.exitDoor.light.setColor(0xef4444).setRadius(6.5).setIntensity(1.6);
     }
 
     this.stalkerPos.x = this.stalkerSpawn.x;
@@ -439,7 +503,7 @@ export class PlayScene extends Phaser.Scene {
       this.playerSpawn.z,
     );
     this.#updateCameraOrientation();
-    this.#updateFlashlightAndFill(0, 0);
+    this.#updateFlashlightAndFill(0, 0, 20);
     this.#assignStalkerTextures('stalker_walk_0', 'stalker_eyes_0');
     this.stalkerBody.setRotation(0);
     this.stalkerEyes.setRotation(0);
@@ -627,14 +691,34 @@ export class PlayScene extends Phaser.Scene {
         id: cfg.id,
         x: cfg.x,
         z: cfg.z,
+        mountX: indX,
+        mountZ: indZ,
         col: cfg.col,
         row: cfg.row,
         activated: false,
+        flashTimer: 0,
         indicator,
         light,
       });
     }
     gameState.breakersTotal = this.breakers.length;
+    gameState.runStats.breakersTotal = this.breakers.length;
+
+    if (typeof world.addParticles === 'function') {
+      this.breakerSparks = world.addParticles(0, 0, 0, 'ps1-spark', {
+        emitting: false,
+        maxParticles: 24,
+        lifespan: { min: 220, max: 480 },
+        speed: { min: 0.8, max: 2.6 },
+        spread: 115,
+        gravityY: -5.5,
+        size: { start: 0.08, end: 0.02 },
+        alpha: { start: 1, end: 0 },
+        tint: { start: 0xfff3b0, end: 0xf97316 },
+        blendMode: 'ADD',
+        glow: 0.9,
+      });
+    }
 
     // 1 Exit Airlock Door on North bulkhead.
     const exitCfg = findExitDoorConfig();
@@ -736,7 +820,7 @@ export class PlayScene extends Phaser.Scene {
     this.stalkerFrameKey = 'stalker_walk_0';
     this.stalkerEyesKey = 'stalker_eyes_0';
 
-    this.#updateFlashlightAndFill(0, 0);
+    this.#updateFlashlightAndFill(0, 0, 20);
     this.#updateStalkerBillboards();
     this.#updateCompassTelemetry();
   }
@@ -760,10 +844,24 @@ export class PlayScene extends Phaser.Scene {
 
   #updateCameraOrientation() {
     const cam = this.world.camera;
-    const cosPitch = Math.cos(this.pitch);
-    const fwdX = -Math.sin(this.yaw) * cosPitch;
-    const fwdY = Math.sin(this.pitch);
-    const fwdZ = -Math.cos(this.yaw) * cosPitch;
+    let punchPitch = 0;
+    let punchYaw = 0;
+    if (this.cameraPunchTimer > 0) {
+      const progress = this.cameraPunchTimer / CAMERA_PUNCH_DURATION;
+      punchPitch = -Math.sin(progress * Math.PI) * 0.055;
+      punchYaw = Math.sin(progress * Math.PI * 2) * 0.026;
+    }
+
+    const effPitch = Phaser.Math.Clamp(
+      this.pitch + punchPitch,
+      -MAX_PITCH,
+      MAX_PITCH,
+    );
+    const effYaw = this.yaw + punchYaw;
+    const cosPitch = Math.cos(effPitch);
+    const fwdX = -Math.sin(effYaw) * cosPitch;
+    const fwdY = Math.sin(effPitch);
+    const fwdZ = -Math.cos(effYaw) * cosPitch;
 
     this.forwardVec.x = fwdX;
     this.forwardVec.y = fwdY;
@@ -824,10 +922,15 @@ export class PlayScene extends Phaser.Scene {
     this.world.camera.z = this.tempPos.z;
 
     this.walkPhase += dt * 10.5;
-    this.world.camera.y = EYE_HEIGHT + Math.sin(this.walkPhase) * 0.045;
+    const silentHold =
+      bioState.isHoldingBreath &&
+      this.forcedGaspTimer <= 0 &&
+      this.raggedBreathTimer <= 0;
+    const bobAmp = silentHold ? 0.014 : 0.045;
+    this.world.camera.y = EYE_HEIGHT + Math.sin(this.walkPhase) * bobAmp;
   }
 
-  #updateFlashlightAndFill(time, dt) {
+  #updateFlashlightAndFill(time, dt, stalkerDist = 20) {
     const cam = this.world.camera;
     const fwdX = this.forwardVec.x;
     const fwdY = this.forwardVec.y;
@@ -855,9 +958,19 @@ export class PlayScene extends Phaser.Scene {
     this.flickerPhase += dt * 14;
     const baseFlicker =
       4.3 + Math.sin(this.flickerPhase) * 0.18 + Math.sin(time * 0.031) * 0.14;
+    const closeRatio = Math.max(0, Math.min(1, 1 - stalkerDist / 10));
+    const erraticWave =
+      Math.sin(time * 0.053) * Math.cos(time * 0.089) +
+      Math.sin(time * 0.137) * 0.35;
+    const proximityDip =
+      closeRatio > 0 && erraticWave < -0.72
+        ? -(1.4 + closeRatio * 1.45) * closeRatio
+        : -Math.max(0, Math.sin(time * 0.041)) * closeRatio * 0.65;
     const panicDrop =
       this.stalkerState === 'CHASE' && Math.sin(time * 0.07) > 0.88 ? -1.1 : 0;
-    this.flashlight.setIntensity(Math.max(2.0, baseFlicker + panicDrop));
+    this.flashlight.setIntensity(
+      Math.max(1.15, baseFlicker + proximityDip + panicDrop),
+    );
   }
 
   #updateAntiSpam(dt, time) {
@@ -917,24 +1030,40 @@ export class PlayScene extends Phaser.Scene {
       this.forcedGaspTimer <= 0 &&
       this.raggedBreathTimer <= 0;
     if (holding) {
+      this.breathHoldDurationSec += dt;
+      if (this.breathHoldDurationSec > this.longestHoldSec) {
+        this.longestHoldSec = this.breathHoldDurationSec;
+      }
       this.oxygen = Math.max(0, this.oxygen - OXYGEN_DRAIN_PER_SEC * dt);
       if (this.oxygen <= 0 && this.forcedGaspCooldown <= 0) {
         this.forcedGaspTimer = FORCED_GASP_DURATION;
         this.forcedGaspCooldown = 2.0;
         this.heardAlertTimer = 2.2;
+        this.cameraPunchTimer = CAMERA_PUNCH_DURATION;
+        this.exhaleGaspCooldown = 0.8;
+        this.breathHoldDurationSec = 0;
         this.horrorAudio.playGasp();
       }
     } else {
       this.oxygen = Math.min(100, this.oxygen + OXYGEN_RECOVER_PER_SEC * dt);
     }
 
-    if (
-      this.wasHoldingBreath &&
-      !bioState.isHoldingBreath &&
-      bioState.breathMotion > 0.8
-    ) {
-      this.heardAlertTimer = 2.0;
-      this.horrorAudio.playGasp();
+    if (this.wasHoldingBreath && !bioState.isHoldingBreath) {
+      const longHoldRelease =
+        this.breathHoldDurationSec >= EXHALE_GASP_HOLD_THRESHOLD;
+      if (
+        (longHoldRelease || bioState.breathMotion > 0.8) &&
+        this.exhaleGaspCooldown <= 0
+      ) {
+        this.heardAlertTimer = 2.0;
+        this.cameraPunchTimer = CAMERA_PUNCH_DURATION;
+        this.exhaleGaspTimer = 0.6;
+        this.exhaleGaspCooldown = 0.8;
+        this.horrorAudio.playGasp();
+      }
+      this.breathHoldDurationSec = 0;
+    } else if (!holding && !bioState.isHoldingBreath) {
+      this.breathHoldDurationSec = 0;
     }
     this.wasHoldingBreath = bioState.isHoldingBreath;
 
@@ -973,6 +1102,7 @@ export class PlayScene extends Phaser.Scene {
 
     if (!blinkTriggered) return;
 
+    this.totalBlinks += 1;
     this.blinkDarkTimer = BLINK_BLACKOUT_DURATION;
     if (this.blinkOverlay) {
       this.blinkOverlay.setVisible(true);
@@ -1021,6 +1151,15 @@ export class PlayScene extends Phaser.Scene {
 
   #updateObjectiveAndCompass(dt) {
     const cam = this.world.camera;
+
+    for (let i = 0; i < this.breakers.length; i += 1) {
+      const b = this.breakers[i];
+      if (b.flashTimer > 0) {
+        b.flashTimer = Math.max(0, b.flashTimer - dt);
+        const surge = b.flashTimer / 0.35;
+        b.light.setIntensity(1.8 + surge * 2.4);
+      }
+    }
 
     let nearIdx = -1;
     let bestDist = BREAKER_INTERACT_RANGE;
@@ -1084,8 +1223,10 @@ export class PlayScene extends Phaser.Scene {
     if (!b || b.activated) return;
 
     b.activated = true;
+    b.flashTimer = 0.35;
     b.indicator.setTint(0x22c55e);
-    b.light.setColor(0x22c55e).setIntensity(1.8);
+    b.light.setColor(0x22c55e).setIntensity(4.2);
+    this.breakerSparks?.explode?.(16, b.mountX, 1.48, b.mountZ);
 
     this.breakersDone += 1;
     this.activeBreakerIndex = -1;
@@ -1099,8 +1240,11 @@ export class PlayScene extends Phaser.Scene {
     if (this.breakersDone >= this.breakers.length && this.exitDoor) {
       this.exitDoor.unlocked = true;
       this.exitDoor.statusBar.setTint(0x22c55e);
-      this.exitDoor.light.setColor(0x22c55e).setIntensity(2.2);
+      this.exitDoor.light.setColor(0x22c55e).setRadius(8.5).setIntensity(2.8);
       gameState.exitUnlocked = true;
+      this.powerNoticeTimer = POWER_NOTICE_DURATION;
+      gameState.powerNotice = 'POWER RESTORED: REACH SECTOR EXIT';
+      this.horrorAudio.playPowerSurgeHum();
     }
 
     // Loud breaker clank draws Stalker to investigate that wing.
@@ -1182,6 +1326,7 @@ export class PlayScene extends Phaser.Scene {
     const loudGasp =
       this.forcedGaspTimer > 0 ||
       this.raggedBreathTimer > 0 ||
+      this.exhaleGaspTimer > 0 ||
       bioState.breathMotion > 0.8;
     const loudTalk = bioState.isTalking;
     const flinch = bioState.excessiveMotion;
@@ -1316,7 +1461,7 @@ export class PlayScene extends Phaser.Scene {
   #updateRoamPatrol(dt, px, pz) {
     if (this.roamNodes.length === 0) return false;
 
-    if (this.roamIndex === -1 || this.pathCursor >= this.activePath.length) {
+    const pickNextGoal = () => {
       this.roamIndex = pickRoamTargetIndex(
         this.roamNodes,
         this.stalkerPos.x,
@@ -1327,9 +1472,13 @@ export class PlayScene extends Phaser.Scene {
       );
       const goal = this.roamNodes[this.roamIndex];
       this.#computePathTo(goal.x, goal.z);
+    };
+
+    if (this.roamIndex === -1 || this.pathCursor >= this.activePath.length) {
+      pickNextGoal();
     }
 
-    const target = this.roamNodes[this.roamIndex];
+    let target = this.roamNodes[this.roamIndex];
     const distToGoal = this.#distanceXZ(
       this.stalkerPos.x,
       this.stalkerPos.z,
@@ -1337,8 +1486,8 @@ export class PlayScene extends Phaser.Scene {
       target.z,
     );
     if (distToGoal < 0.6) {
-      this.pathCursor = this.activePath.length;
-      return false;
+      pickNextGoal();
+      target = this.roamNodes[this.roamIndex];
     }
 
     return this.#followActivePath(target.x, target.z, STALKER_PATROL_SPEED, dt);
@@ -1473,10 +1622,22 @@ export class PlayScene extends Phaser.Scene {
     );
   }
 
+  #syncRunStats() {
+    gameState.runStats.durationSec = this.elapsedSeconds;
+    gameState.runStats.breakersRestored = this.breakersDone;
+    gameState.runStats.breakersTotal = this.breakers.length;
+    gameState.runStats.peakBpm = this.peakBpm;
+    gameState.runStats.totalBlinks = this.totalBlinks;
+    gameState.runStats.longestHoldSec = this.longestHoldSec;
+  }
+
   #triggerCaught() {
+    this.#syncRunStats();
     gameState.caught = true;
     gameState.interactPrompt = '';
     gameState.interactProgress = 0;
+    gameState.powerNotice = '';
+    this.powerNoticeTimer = 0;
     if (this.blinkOverlay) {
       this.blinkOverlay.setVisible(false);
     }
@@ -1488,16 +1649,21 @@ export class PlayScene extends Phaser.Scene {
         duration: 450,
       });
     }
+    this.horrorAudio.setEnded(true);
     this.horrorAudio.playCaughtSting();
     this.#releasePointerLock();
     this.game?.events?.emit('run-ended');
   }
 
   #triggerEscaped() {
+    this.#syncRunStats();
     gameState.escaped = true;
     gameState.elapsedSeconds = this.elapsedSeconds;
     gameState.interactPrompt = '';
     gameState.interactProgress = 0;
+    gameState.powerNotice = '';
+    this.powerNoticeTimer = 0;
+    this.horrorAudio.setEnded(true);
     this.horrorAudio.playEscapeChime();
     this.#releasePointerLock();
     this.game?.events?.emit('run-ended');
@@ -1618,6 +1784,11 @@ export class PlayScene extends Phaser.Scene {
 
     if (this.caughtFlashOverlay) {
       this.tweens.killTweensOf(this.caughtFlashOverlay);
+    }
+
+    if (this.breakerSparks) {
+      this.breakerSparks.destroy();
+      this.breakerSparks = null;
     }
 
     if (this.world && this.world.camera) {
@@ -1742,6 +1913,14 @@ export class PlayScene extends Phaser.Scene {
         ctx.closePath();
         ctx.fill();
       }
+    });
+
+    this.#buildCanvasTexture('ps1-spark', 4, 4, (ctx, w, h) => {
+      ctx.fillStyle = '#fffbeb';
+      ctx.fillRect(1, 1, 2, 2);
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.72)';
+      ctx.fillRect(0, 1, w, 2);
+      ctx.fillRect(1, 0, 2, h);
     });
 
     this.#buildStalkerFrames();

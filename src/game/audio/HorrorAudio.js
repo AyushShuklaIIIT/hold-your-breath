@@ -5,7 +5,9 @@
 export class HorrorAudio {
   #ctx = null;
   #masterGain = null;
+  #compressor = null;
   #visorFilter = null;
+  #heartbeatGain = null;
   #droneOscA = null;
   #droneOscB = null;
   #droneFilter = null;
@@ -13,8 +15,11 @@ export class HorrorAudio {
   #noiseBuffer = null;
   #heartbeatTimerMs = 0;
   #footstepTimerMs = 0;
+  #lastStepAudioTime = -10;
+  #wasInStepRange = false;
   #masterVolume = 0.75;
   #paused = false;
+  #ended = false;
   #destroyed = false;
 
   setMasterVolume(volume) {
@@ -33,6 +38,10 @@ export class HorrorAudio {
 
     const now = this.#ctx.currentTime;
     if (this.#paused) {
+      if (this.#heartbeatGain) {
+        this.#heartbeatGain.gain.cancelScheduledValues(now);
+        this.#heartbeatGain.gain.setValueAtTime(0, now);
+      }
       if (this.#masterGain) {
         this.#masterGain.gain.setTargetAtTime(0, now, 0.02);
       }
@@ -42,6 +51,10 @@ export class HorrorAudio {
     } else {
       if (this.#ctx.state === 'suspended') {
         this.#ctx.resume().catch(() => {});
+      }
+      if (this.#heartbeatGain && !this.#ended) {
+        this.#heartbeatGain.gain.cancelScheduledValues(now);
+        this.#heartbeatGain.gain.setValueAtTime(1, now);
       }
       if (this.#masterGain) {
         this.#masterGain.gain.setTargetAtTime(
@@ -67,11 +80,23 @@ export class HorrorAudio {
         : this.#masterVolume * 0.85;
       this.#masterGain.connect(this.#ctx.destination);
 
+      this.#compressor = this.#ctx.createDynamicsCompressor();
+      this.#compressor.threshold.value = -12;
+      this.#compressor.knee.value = 12;
+      this.#compressor.ratio.value = 4;
+      this.#compressor.attack.value = 0.005;
+      this.#compressor.release.value = 0.15;
+      this.#compressor.connect(this.#masterGain);
+
       this.#visorFilter = this.#ctx.createBiquadFilter();
       this.#visorFilter.type = 'lowpass';
       this.#visorFilter.frequency.value = 8500;
       this.#visorFilter.Q.value = 0.9;
-      this.#visorFilter.connect(this.#masterGain);
+      this.#visorFilter.connect(this.#compressor);
+
+      this.#heartbeatGain = this.#ctx.createGain();
+      this.#heartbeatGain.gain.value = this.#paused || this.#ended ? 0 : 1;
+      this.#heartbeatGain.connect(this.#compressor);
 
       this.#startCorridorDrone();
       this.#noiseBuffer = this.#createNoiseBuffer(1.0);
@@ -82,15 +107,42 @@ export class HorrorAudio {
     }
   }
 
+  setEnded(ended) {
+    this.#ended = Boolean(ended);
+    this.#heartbeatTimerMs = 0;
+    this.#footstepTimerMs = 0;
+    this.#wasInStepRange = false;
+    if (this.#destroyed || !this.#ctx) return;
+
+    const now = this.#ctx.currentTime;
+    if (this.#heartbeatGain) {
+      this.#heartbeatGain.gain.cancelScheduledValues(now);
+      this.#heartbeatGain.gain.setValueAtTime(this.#ended ? 0 : 1, now);
+    }
+    if (this.#visorFilter) {
+      this.#visorFilter.frequency.setTargetAtTime(8500, now, 0.06);
+    }
+  }
+
   /** Reset transient filter/cadence state on retry without closing the unlocked AudioContext. */
   reset() {
     this.#heartbeatTimerMs = 0;
     this.#footstepTimerMs = 0;
+    this.#lastStepAudioTime = -10;
+    this.#wasInStepRange = false;
     this.#paused = false;
+    this.#ended = false;
     if (this.#destroyed || !this.#ctx || !this.#visorFilter) return;
 
     const now = this.#ctx.currentTime;
     this.#visorFilter.frequency.setTargetAtTime(8500, now, 0.05);
+    if (this.#heartbeatGain) {
+      this.#heartbeatGain.gain.cancelScheduledValues(now);
+      this.#heartbeatGain.gain.setValueAtTime(1, now);
+    }
+    if (this.#droneGain) {
+      this.#droneGain.gain.setTargetAtTime(0.055, now, 0.06);
+    }
     if (this.#masterGain) {
       this.#masterGain.gain.setTargetAtTime(
         this.#masterVolume * 0.85,
@@ -105,11 +157,20 @@ export class HorrorAudio {
 
   update(
     deltaMs,
-    { isHoldingBreath, pulseBpm, stalkerDistance, stalkerMoving, stalkerState },
+    {
+      mode,
+      isHoldingBreath,
+      pulseBpm,
+      oxygen,
+      stalkerDistance,
+      stalkerMoving,
+      stalkerState,
+    },
   ) {
     if (
       this.#destroyed ||
       this.#paused ||
+      this.#ended ||
       !this.#ctx ||
       this.#ctx.state !== 'running'
     ) {
@@ -117,38 +178,79 @@ export class HorrorAudio {
     }
 
     const now = this.#ctx.currentTime;
-    const targetCutoff = isHoldingBreath ? 360 : 8500;
+    const holdCutoff = isHoldingBreath ? 500 : 8500;
+    const o2 =
+      typeof oxygen === 'number' ? Math.max(0, Math.min(100, oxygen)) : 100;
+    let hypoxiaCutoff = 8500;
+    if (o2 < 40) {
+      const ratio = o2 / 40;
+      hypoxiaCutoff = 440 + (8500 - 440) * (ratio * ratio);
+    }
+    const targetCutoff = Math.min(holdCutoff, hypoxiaCutoff);
     this.#visorFilter.frequency.setTargetAtTime(targetCutoff, now, 0.08);
 
-    // Heartbeat speeds up and intensifies when Stalker closes in.
-    const proximity = Math.max(0, Math.min(1, 1 - stalkerDistance / 18));
-    const panicBpm = 68 + proximity * 78 + (stalkerState === 'CHASE' ? 20 : 0);
-    const effectiveBpm = Math.max(pulseBpm || 75, panicBpm);
-    const beatIntervalMs = 60000 / Math.max(45, Math.min(175, effectiveBpm));
+    // Heartbeat cadence tracks live pulseBpm (falling back to dynamic proximity tension in mock mode).
+    const proxHeart = Math.max(0, Math.min(1, 1 - stalkerDistance / 18));
+    const tensionBpm =
+      70 +
+      proxHeart * 72 +
+      (stalkerState === 'CHASE' ? 18 : stalkerState === 'INVESTIGATE' ? 8 : 0);
+    const liveBpmValid = mode === 'live' && pulseBpm > 0;
+    const cadenceBpm = liveBpmValid ? pulseBpm : tensionBpm;
+    const bpmStress =
+      liveBpmValid && pulseBpm > 90 ? Math.min(1, (pulseBpm - 90) / 45) : 0;
+    const holdStress = isHoldingBreath ? 0.32 : 0;
+    const o2Stress = o2 < 65 ? ((65 - o2) / 65) * 0.72 : 0;
+    const heartStress = Math.max(proxHeart, bpmStress, holdStress, o2Stress);
 
-    this.#heartbeatTimerMs += deltaMs;
-    if (this.#heartbeatTimerMs >= beatIntervalMs) {
-      this.#heartbeatTimerMs %= beatIntervalMs;
-      const beatGain = 0.08 + proximity * 0.24 + (isHoldingBreath ? 0.06 : 0);
-      this.#playHeartbeat(beatGain);
+    if (this.#droneGain) {
+      const duckedDrone = 0.055 - Math.min(1, heartStress) * 0.023;
+      this.#droneGain.gain.setTargetAtTime(duckedDrone, now, 0.12);
     }
 
-    // Stalker heavy footsteps scale with state and proximity.
-    if (stalkerMoving && stalkerDistance < 20) {
-      const stepIntervalMs =
-        stalkerState === 'CHASE'
-          ? 340
-          : stalkerState === 'INVESTIGATE'
-            ? 520
-            : stalkerState === 'SEARCH'
-              ? 680
-              : 740;
-      this.#footstepTimerMs += deltaMs;
-      if (this.#footstepTimerMs >= stepIntervalMs) {
-        this.#footstepTimerMs %= stepIntervalMs;
-        this.playFootstep(1 - stalkerDistance / 20);
+    if (heartStress <= 0.02) {
+      this.#heartbeatTimerMs = 0;
+    } else {
+      const beatIntervalMs = 60000 / Math.max(45, Math.min(175, cadenceBpm));
+      this.#heartbeatTimerMs += deltaMs;
+      if (this.#heartbeatTimerMs >= beatIntervalMs) {
+        this.#heartbeatTimerMs %= beatIntervalMs;
+        const beatGain = 0.28 + Math.min(1, heartStress) * 0.34;
+        this.#playHeartbeat(beatGain);
+      }
+    }
+
+    // Stalker heavy footsteps scale smoothly from slow patrol thuds to urgent CHASE stomps.
+    if (stalkerMoving && stalkerDistance < 22) {
+      const isChase = stalkerState === 'CHASE';
+      const stepIntervalMs = isChase
+        ? 330
+        : stalkerState === 'INVESTIGATE'
+          ? 490
+          : stalkerState === 'SEARCH'
+            ? 640
+            : 720;
+      const stepProximity = 1 - stalkerDistance / 22;
+
+      if (!this.#wasInStepRange) {
+        this.#wasInStepRange = true;
+        this.#footstepTimerMs = 0;
+        if (now - this.#lastStepAudioTime >= 0.3) {
+          this.#lastStepAudioTime = now;
+          this.playFootstep(stepProximity, isChase);
+        }
+      } else {
+        this.#footstepTimerMs += deltaMs;
+        if (this.#footstepTimerMs >= stepIntervalMs) {
+          this.#footstepTimerMs %= stepIntervalMs;
+          if (now - this.#lastStepAudioTime >= 0.3) {
+            this.#lastStepAudioTime = now;
+            this.playFootstep(stepProximity, isChase);
+          }
+        }
       }
     } else {
+      this.#wasInStepRange = false;
       this.#footstepTimerMs = 0;
     }
   }
@@ -181,7 +283,7 @@ export class HorrorAudio {
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.#masterGain);
+    gain.connect(this.#compressor);
 
     src.start(now);
     src.stop(now + 0.52);
@@ -209,7 +311,7 @@ export class HorrorAudio {
 
     osc.connect(gain);
     oscSub.connect(gain);
-    gain.connect(this.#masterGain);
+    gain.connect(this.#compressor);
 
     osc.start(now);
     oscSub.start(now);
@@ -217,27 +319,65 @@ export class HorrorAudio {
     oscSub.stop(now + 0.27);
   }
 
-  playFootstep(proximity) {
+  playFootstep(proximity, isChase = false) {
     if (this.#destroyed || !this.#ctx || this.#ctx.state !== 'running') return;
-    const level = Math.max(0.02, Math.min(1, proximity)) * 0.3;
+    const clamped = Math.max(0.05, Math.min(1, proximity));
+    const curved = Math.pow(clamped, 0.8);
+    const chaseBoost = isChase ? 1.25 : 1.0;
+    const thudLevel = Math.min(0.46, curved * 0.34 * chaseBoost);
+    const gritLevel = Math.min(0.36, curved * 0.24 * chaseBoost);
 
     const now = this.#ctx.currentTime;
-    const osc = this.#ctx.createOscillator();
-    const gain = this.#ctx.createGain();
 
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(105, now);
-    osc.frequency.exponentialRampToValueAtTime(34, now + 0.14);
+    // Layer 1: Heavy low thud (85 Hz -> 38 Hz hybrid)
+    const oscTri = this.#ctx.createOscillator();
+    const oscSub = this.#ctx.createOscillator();
+    const thudGain = this.#ctx.createGain();
 
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(level, now + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    oscTri.type = 'triangle';
+    oscTri.frequency.setValueAtTime(85, now);
+    oscTri.frequency.exponentialRampToValueAtTime(38, now + 0.15);
 
-    osc.connect(gain);
-    gain.connect(this.#visorFilter);
+    oscSub.type = 'sine';
+    oscSub.frequency.setValueAtTime(72, now);
+    oscSub.frequency.exponentialRampToValueAtTime(34, now + 0.16);
 
-    osc.start(now);
-    osc.stop(now + 0.19);
+    thudGain.gain.setValueAtTime(0.001, now);
+    thudGain.gain.linearRampToValueAtTime(thudLevel, now + 0.01);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+
+    oscTri.connect(thudGain);
+    oscSub.connect(thudGain);
+    thudGain.connect(this.#visorFilter);
+
+    oscTri.start(now);
+    oscSub.start(now);
+    oscTri.stop(now + 0.19);
+    oscSub.stop(now + 0.19);
+
+    // Layer 2: Filtered grit/impact transient (280-750 Hz) so steps cut through drone
+    if (this.#noiseBuffer) {
+      const grit = this.#ctx.createBufferSource();
+      grit.buffer = this.#noiseBuffer;
+
+      const bp = this.#ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(750, now);
+      bp.frequency.exponentialRampToValueAtTime(280, now + 0.07);
+      bp.Q.value = 1.4;
+
+      const gritGain = this.#ctx.createGain();
+      gritGain.gain.setValueAtTime(0.001, now);
+      gritGain.gain.linearRampToValueAtTime(gritLevel, now + 0.006);
+      gritGain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+
+      grit.connect(bp);
+      bp.connect(gritGain);
+      gritGain.connect(this.#visorFilter);
+
+      grit.start(now);
+      grit.stop(now + 0.095);
+    }
   }
 
   playCaughtSting() {
@@ -257,61 +397,99 @@ export class HorrorAudio {
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
 
       osc.connect(gain);
-      gain.connect(this.#masterGain);
+      gain.connect(this.#compressor);
       osc.start(now);
       osc.stop(now + 0.72);
     }
   }
 
-  /** Loud mechanical breaker throw + electrical surge clank. */
+  /** Loud mechanical breaker throw + electrical surge crackle. */
   playBreakerClank() {
     if (this.#destroyed || !this.#ctx || this.#ctx.state !== 'running') return;
 
     const now = this.#ctx.currentTime;
 
+    const latch = this.#ctx.createOscillator();
+    const latchGain = this.#ctx.createGain();
+    latch.type = 'triangle';
+    latch.frequency.setValueAtTime(540, now);
+    latch.frequency.exponentialRampToValueAtTime(140, now + 0.045);
+    latchGain.gain.setValueAtTime(0.001, now);
+    latchGain.gain.linearRampToValueAtTime(0.32, now + 0.004);
+    latchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    latch.connect(latchGain);
+    latchGain.connect(this.#compressor);
+    latch.start(now);
+    latch.stop(now + 0.07);
+
     const clank = this.#ctx.createOscillator();
     const clankGain = this.#ctx.createGain();
     clank.type = 'square';
-    clank.frequency.setValueAtTime(195, now);
-    clank.frequency.exponentialRampToValueAtTime(58, now + 0.16);
-    clankGain.gain.setValueAtTime(0.001, now);
-    clankGain.gain.linearRampToValueAtTime(0.32, now + 0.008);
-    clankGain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    clank.frequency.setValueAtTime(195, now + 0.015);
+    clank.frequency.exponentialRampToValueAtTime(52, now + 0.18);
+    clankGain.gain.setValueAtTime(0.001, now + 0.015);
+    clankGain.gain.linearRampToValueAtTime(0.28, now + 0.025);
+    clankGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
     clank.connect(clankGain);
-    clankGain.connect(this.#masterGain);
-    clank.start(now);
-    clank.stop(now + 0.22);
-
-    const hum = this.#ctx.createOscillator();
-    const humGain = this.#ctx.createGain();
-    hum.type = 'sawtooth';
-    hum.frequency.setValueAtTime(110, now + 0.06);
-    hum.frequency.exponentialRampToValueAtTime(220, now + 0.45);
-    humGain.gain.setValueAtTime(0.001, now + 0.06);
-    humGain.gain.linearRampToValueAtTime(0.16, now + 0.14);
-    humGain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
-    hum.connect(humGain);
-    humGain.connect(this.#masterGain);
-    hum.start(now + 0.06);
-    hum.stop(now + 0.57);
+    clankGain.connect(this.#compressor);
+    clank.start(now + 0.015);
+    clank.stop(now + 0.24);
 
     if (this.#noiseBuffer) {
       const spark = this.#ctx.createBufferSource();
       spark.buffer = this.#noiseBuffer;
       const bp = this.#ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.value = 2400;
-      bp.Q.value = 2.0;
+      bp.frequency.setValueAtTime(2800, now + 0.02);
+      bp.frequency.exponentialRampToValueAtTime(1400, now + 0.24);
+      bp.Q.value = 2.4;
       const spGain = this.#ctx.createGain();
-      spGain.gain.setValueAtTime(0.001, now);
-      spGain.gain.linearRampToValueAtTime(0.24, now + 0.02);
-      spGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      spGain.gain.setValueAtTime(0.001, now + 0.02);
+      spGain.gain.linearRampToValueAtTime(0.26, now + 0.035);
+      spGain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
       spark.connect(bp);
       bp.connect(spGain);
-      spGain.connect(this.#masterGain);
-      spark.start(now);
-      spark.stop(now + 0.24);
+      spGain.connect(this.#compressor);
+      spark.start(now + 0.02);
+      spark.stop(now + 0.27);
     }
+  }
+
+  /** Facility generator surge hum triggered once the final breaker unlocks the airlock. */
+  playPowerSurgeHum() {
+    if (this.#destroyed || !this.#ctx || this.#ctx.state !== 'running') return;
+
+    const now = this.#ctx.currentTime;
+    const filter = this.#ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(220, now);
+    filter.frequency.exponentialRampToValueAtTime(760, now + 0.85);
+    filter.frequency.exponentialRampToValueAtTime(340, now + 1.35);
+
+    const gain = this.#ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.24, now + 0.25);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.4);
+
+    const oscA = this.#ctx.createOscillator();
+    oscA.type = 'sawtooth';
+    oscA.frequency.setValueAtTime(55, now);
+    oscA.frequency.exponentialRampToValueAtTime(110, now + 0.9);
+
+    const oscB = this.#ctx.createOscillator();
+    oscB.type = 'triangle';
+    oscB.frequency.setValueAtTime(82.4, now);
+    oscB.frequency.exponentialRampToValueAtTime(164.8, now + 0.9);
+
+    oscA.connect(filter);
+    oscB.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.#compressor);
+
+    oscA.start(now);
+    oscB.start(now);
+    oscA.stop(now + 1.45);
+    oscB.stop(now + 1.45);
   }
 
   /** Airlock unlock / victory release chord. */
@@ -330,7 +508,7 @@ export class HorrorAudio {
       gain.gain.linearRampToValueAtTime(0.16, t + 0.03);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.75);
       osc.connect(gain);
-      gain.connect(this.#masterGain);
+      gain.connect(this.#compressor);
       osc.start(t);
       osc.stop(t + 0.78);
     }
@@ -352,7 +530,7 @@ export class HorrorAudio {
       gain.gain.linearRampToValueAtTime(0.22, start + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.001, start + 0.18);
       osc.connect(gain);
-      gain.connect(this.#masterGain);
+      gain.connect(this.#compressor);
       osc.start(start);
       osc.stop(start + 0.2);
     }
@@ -375,6 +553,8 @@ export class HorrorAudio {
       this.#droneFilter?.disconnect();
       this.#droneGain?.disconnect();
       this.#visorFilter?.disconnect();
+      this.#heartbeatGain?.disconnect();
+      this.#compressor?.disconnect();
       this.#masterGain?.disconnect();
     } catch {
       // Ignore disconnect errors on teardown.
@@ -386,7 +566,9 @@ export class HorrorAudio {
 
     this.#ctx = null;
     this.#masterGain = null;
+    this.#compressor = null;
     this.#visorFilter = null;
+    this.#heartbeatGain = null;
     this.#droneOscA = null;
     this.#droneOscB = null;
     this.#droneFilter = null;
@@ -397,10 +579,10 @@ export class HorrorAudio {
   #startCorridorDrone() {
     this.#droneFilter = this.#ctx.createBiquadFilter();
     this.#droneFilter.type = 'lowpass';
-    this.#droneFilter.frequency.value = 190;
+    this.#droneFilter.frequency.value = 180;
 
     this.#droneGain = this.#ctx.createGain();
-    this.#droneGain.gain.value = 0.085;
+    this.#droneGain.gain.value = 0.055;
 
     this.#droneOscA = this.#ctx.createOscillator();
     this.#droneOscA.type = 'triangle';
@@ -421,25 +603,56 @@ export class HorrorAudio {
 
   #playHeartbeat(peakGain) {
     const now = this.#ctx.currentTime;
-    this.#scheduleThump(now, peakGain);
-    this.#scheduleThump(now + 0.18, peakGain * 0.72);
+    this.#scheduleThump(now, 130, 52, peakGain);
+    this.#scheduleThump(now + 0.16, 105, 45, peakGain * 0.78);
   }
 
-  #scheduleThump(startTime, peakGain) {
-    const osc = this.#ctx.createOscillator();
-    const gain = this.#ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(66, startTime);
-    osc.frequency.exponentialRampToValueAtTime(30, startTime + 0.12);
+  #scheduleThump(startTime, startFreq, endFreq, peakGain) {
+    if (!this.#heartbeatGain) return;
 
-    gain.gain.setValueAtTime(0.001, startTime);
-    gain.gain.linearRampToValueAtTime(peakGain, startTime + 0.018);
-    gain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.14);
+    const oscTri = this.#ctx.createOscillator();
+    const oscSine = this.#ctx.createOscillator();
+    const transient = this.#ctx.createOscillator();
+    const thumpGain = this.#ctx.createGain();
+    const bodyGain = this.#ctx.createGain();
 
-    osc.connect(gain);
-    gain.connect(this.#visorFilter);
-    osc.start(startTime);
-    osc.stop(startTime + 0.15);
+    oscTri.type = 'triangle';
+    oscTri.frequency.setValueAtTime(startFreq, startTime);
+    oscTri.frequency.exponentialRampToValueAtTime(endFreq, startTime + 0.12);
+
+    oscSine.type = 'sine';
+    oscSine.frequency.setValueAtTime(startFreq * 0.85, startTime);
+    oscSine.frequency.exponentialRampToValueAtTime(
+      Math.max(36, endFreq * 0.88),
+      startTime + 0.12,
+    );
+
+    thumpGain.gain.setValueAtTime(0.001, startTime);
+    thumpGain.gain.linearRampToValueAtTime(peakGain, startTime + 0.014);
+    thumpGain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.135);
+
+    transient.type = 'triangle';
+    transient.frequency.setValueAtTime(startFreq * 1.4, startTime);
+    transient.frequency.exponentialRampToValueAtTime(75, startTime + 0.028);
+
+    bodyGain.gain.setValueAtTime(0.001, startTime);
+    bodyGain.gain.linearRampToValueAtTime(peakGain * 0.28, startTime + 0.004);
+    bodyGain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.032);
+
+    oscTri.connect(thumpGain);
+    oscSine.connect(thumpGain);
+    thumpGain.connect(this.#heartbeatGain);
+
+    transient.connect(bodyGain);
+    bodyGain.connect(this.#heartbeatGain);
+
+    oscTri.start(startTime);
+    oscSine.start(startTime);
+    transient.start(startTime);
+
+    oscTri.stop(startTime + 0.145);
+    oscSine.stop(startTime + 0.145);
+    transient.stop(startTime + 0.038);
   }
 
   #createNoiseBuffer(seconds) {
