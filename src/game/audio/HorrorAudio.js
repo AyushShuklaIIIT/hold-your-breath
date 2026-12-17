@@ -4,6 +4,9 @@ const AUDIO_FILES = {
   pipe_clang: `${AUDIO_BASE}pipe_clang.mp3`,
   metal_groan: `${AUDIO_BASE}metal_groan.mp3`,
   whisper: `${AUDIO_BASE}whisper.mp3`,
+  jumpscare: `${AUDIO_BASE}jumpscare.mp3`,
+  bone_cracking: `${AUDIO_BASE}bone_cracking.mp3`,
+  zombie_eating_flesh: `${AUDIO_BASE}zombie_eating_flesh.mp3`,
 };
 
 const rawAudioCache = new Map();
@@ -93,6 +96,8 @@ export class HorrorAudio {
   #nextWhisperSec = 15;
   #whisperActive = false;
   #lastStepAudioTime = -10;
+  #lastBoneCrackTime = -10;
+  #lastLurkFleshTime = -10;
   #wasInStepRange = false;
   #masterVolume = 0.75;
   #paused = false;
@@ -255,6 +260,8 @@ export class HorrorAudio {
     this.#ended = Boolean(ended);
     this.#heartbeatTimerMs = 0;
     this.#footstepTimerMs = 0;
+    this.#lastBoneCrackTime = -10;
+    this.#lastLurkFleshTime = -10;
     this.#wasInStepRange = false;
     if (this.#ended) {
       this.#stopDroneLoop();
@@ -266,6 +273,17 @@ export class HorrorAudio {
     if (this.#heartbeatGain) {
       this.#heartbeatGain.gain.cancelScheduledValues(now);
       this.#heartbeatGain.gain.setValueAtTime(this.#ended ? 0 : 1, now);
+    }
+    if (this.#droneGain) {
+      this.#droneGain.gain.cancelScheduledValues(now);
+      const restSynth = this.#decodedBuffers.has('industrial_drone')
+        ? 0.025
+        : 0.055;
+      this.#droneGain.gain.setTargetAtTime(
+        this.#ended ? 0 : restSynth,
+        now,
+        0.04,
+      );
     }
     if (this.#visorFilter) {
       this.#visorFilter.frequency.setTargetAtTime(8500, now, 0.06);
@@ -281,6 +299,8 @@ export class HorrorAudio {
     this.#whisperTimerSec = 0;
     this.#nextWhisperSec = 15;
     this.#lastStepAudioTime = -10;
+    this.#lastBoneCrackTime = -10;
+    this.#lastLurkFleshTime = -10;
     this.#wasInStepRange = false;
     this.#paused = false;
     this.#ended = false;
@@ -590,9 +610,151 @@ export class HorrorAudio {
 
       osc.connect(gain);
       gain.connect(this.#compressor);
+
+      const entry = { source: osc, nodes: [osc, gain], kind: 'jumpscare' };
+      this.#activeSources.add(entry);
+      osc.onended = () => {
+        for (let n = 0; n < entry.nodes.length; n += 1) {
+          try {
+            entry.nodes[n].disconnect();
+          } catch {
+            // Ignore disconnect errors on cleanup.
+          }
+        }
+        this.#activeSources.delete(entry);
+      };
+
       osc.start(now);
       osc.stop(now + 0.72);
     }
+  }
+
+  /** Full-impact jumpscare sting + Web Audio scheduled flesh tail (bypasses #visorFilter). */
+  playJumpscare() {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    this.#stopDroneLoop();
+    this.#stopAllActiveOneShots();
+
+    const now = this.#ctx.currentTime;
+    if (this.#droneGain) {
+      this.#droneGain.gain.cancelScheduledValues(now);
+      this.#droneGain.gain.setTargetAtTime(0, now, 0.02);
+    }
+    const jumpBuf = this.#decodedBuffers.get('jumpscare');
+    if (jumpBuf) {
+      this.#playSlicedBuffer({
+        buffer: jumpBuf,
+        startTime: now,
+        offsetSec: 0,
+        sliceDurationSec: Math.min(1.6, jumpBuf.duration),
+        playbackRate: 1.0,
+        peakGain: 0.78,
+        fadeInSec: 0.015,
+        fadeOutSec: 0.14,
+        destNode: this.#compressor,
+        kind: 'jumpscare',
+      });
+    } else {
+      this.playCaughtSting();
+    }
+
+    const fleshBuf = this.#decodedBuffers.get('zombie_eating_flesh');
+    if (fleshBuf && fleshBuf.duration > 0.4) {
+      const sliceLen = Math.min(1.0, fleshBuf.duration);
+      const maxOffset = Math.max(0, fleshBuf.duration - sliceLen);
+      this.#playSlicedBuffer({
+        buffer: fleshBuf,
+        startTime: now + 0.75,
+        offsetSec: Math.min(0.4, maxOffset),
+        sliceDurationSec: sliceLen,
+        playbackRate: 0.96,
+        peakGain: 0.16,
+        fadeInSec: 0.12,
+        fadeOutSec: 0.2,
+        destNode: this.#compressor,
+        kind: 'jumpscare',
+      });
+    }
+  }
+
+  /** Cooldown-gated 1.2-2.0s bone crack slice for STALK/CHASE/twitch transitions. */
+  playBoneCrack(proximity = 0.6) {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.#ctx.currentTime;
+    if (now - this.#lastBoneCrackTime < 3.0) return;
+
+    const buffer = this.#decodedBuffers.get('bone_cracking');
+    if (!buffer) return;
+
+    this.#lastBoneCrackTime = now;
+    const clampedProx = Math.max(0.15, Math.min(1, proximity));
+    const sliceLen = Math.min(randomRange(1.2, 2.0), buffer.duration);
+    const maxOffset = Math.max(0, buffer.duration - sliceLen);
+    this.#playSlicedBuffer({
+      buffer,
+      startTime: now,
+      offsetSec: Math.random() * maxOffset,
+      sliceDurationSec: sliceLen,
+      playbackRate: randomRange(0.88, 1.1),
+      peakGain: 0.14 + clampedProx * 0.18,
+      fadeInSec: 0.04,
+      fadeOutSec: 0.18,
+      destNode: this.#visorFilter,
+      kind: 'scare',
+    });
+  }
+
+  /** Rare low-volume flesh slur/lurk slice when the Stalker pauses nearby in the dark. */
+  playLurkFlesh(proximity = 0.4) {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.#ctx.currentTime;
+    if (now - this.#lastLurkFleshTime < 10.0) return;
+
+    const buffer = this.#decodedBuffers.get('zombie_eating_flesh');
+    if (!buffer) return;
+
+    this.#lastLurkFleshTime = now;
+    const clampedProx = Math.max(0.1, Math.min(1, proximity));
+    const sliceLen = Math.min(randomRange(1.5, 2.2), buffer.duration);
+    const maxOffset = Math.max(0, buffer.duration - sliceLen);
+    this.#playSlicedBuffer({
+      buffer,
+      startTime: now,
+      offsetSec: Math.random() * maxOffset,
+      sliceDurationSec: sliceLen,
+      playbackRate: randomRange(0.92, 1.04),
+      peakGain: 0.06 + clampedProx * 0.08,
+      fadeInSec: 0.14,
+      fadeOutSec: 0.25,
+      destNode: this.#visorFilter,
+      kind: 'scare',
+    });
   }
 
   /** Loud mechanical breaker throw + electrical surge crackle. */
@@ -973,6 +1135,57 @@ export class HorrorAudio {
 
     src.start(now);
     src.stop(now + dur + 0.05);
+  }
+
+  #playSlicedBuffer({
+    buffer,
+    startTime,
+    offsetSec,
+    sliceDurationSec,
+    playbackRate,
+    peakGain,
+    fadeInSec,
+    fadeOutSec,
+    destNode,
+    kind,
+  }) {
+    if (!this.#ctx || !destNode || !buffer) return;
+
+    const src = this.#ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.setValueAtTime(playbackRate, startTime);
+
+    const effectiveDur = Math.max(0.12, sliceDurationSec / playbackRate);
+    const fadeIn = Math.min(fadeInSec, effectiveDur * 0.35);
+    const fadeOut = Math.min(fadeOutSec, effectiveDur * 0.45);
+    const fadeOutStart = Math.max(
+      startTime + fadeIn + 0.01,
+      startTime + effectiveDur - fadeOut,
+    );
+
+    const gain = this.#ctx.createGain();
+    gain.gain.setValueAtTime(0.001, startTime);
+    gain.gain.linearRampToValueAtTime(peakGain, startTime + fadeIn);
+    gain.gain.setValueAtTime(peakGain, fadeOutStart);
+    gain.gain.exponentialRampToValueAtTime(0.001, startTime + effectiveDur);
+
+    src.connect(gain);
+    gain.connect(destNode);
+
+    const entry = { source: src, nodes: [src, gain], kind };
+    this.#activeSources.add(entry);
+    src.onended = () => {
+      for (let i = 0; i < entry.nodes.length; i += 1) {
+        try {
+          entry.nodes[i].disconnect();
+        } catch {
+          // Ignore disconnect errors on cleanup.
+        }
+      }
+      this.#activeSources.delete(entry);
+    };
+
+    src.start(startTime, offsetSec, sliceDurationSec);
   }
 
   #startCorridorDrone() {

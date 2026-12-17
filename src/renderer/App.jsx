@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { bioProviderManager } from '../bio/BioProviderManager.js';
 import { resetTransientBioState } from '../bio/bioState.js';
 import { titleAudio } from '../game/audio/TitleAudio.js';
-import { resetGameState } from '../game/gameState.js';
+import { gameState, resetGameState } from '../game/gameState.js';
 import { CalibrationScreen } from './CalibrationScreen.jsx';
 import { HudOverlay } from './HudOverlay.jsx';
 import { PauseOverlay } from './PauseOverlay.jsx';
@@ -80,7 +80,7 @@ export function App() {
     if (screen !== 'PLAYING' && screen !== 'PAUSED') return undefined;
 
     const handleKeyDown = (event) => {
-      if (event.repeat || isRunEnded) return;
+      if (event.repeat || isRunEnded || gameState.jumpscare) return;
 
       if (event.code === 'KeyP') {
         event.preventDefault();

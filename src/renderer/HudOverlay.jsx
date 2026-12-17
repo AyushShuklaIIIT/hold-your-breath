@@ -25,6 +25,7 @@ function readHudSnapshot() {
     isHiding: gameState.isHiding,
     heardAlert: gameState.heardAlert,
     raggedBreathAlert: gameState.raggedBreathAlert,
+    jumpscare: gameState.jumpscare,
     caught: gameState.caught,
     breakersDone: gameState.breakersDone,
     breakersTotal: gameState.breakersTotal,
@@ -65,6 +66,7 @@ function isSameSnapshot(a, b) {
     a.isHiding === b.isHiding &&
     a.heardAlert === b.heardAlert &&
     a.raggedBreathAlert === b.raggedBreathAlert &&
+    a.jumpscare === b.jumpscare &&
     a.caught === b.caught &&
     a.breakersDone === b.breakersDone &&
     a.breakersTotal === b.breakersTotal &&
@@ -150,6 +152,7 @@ export function HudOverlay({ paused = false, onRestartRun, onQuitToTitle }) {
             : 'BREATHING';
 
   const endScreenActive = hud.caught || hud.escaped;
+  const hideHudDuringJumpscare = hud.jumpscare && !endScreenActive;
   const hypoxiaOpacity =
     !endScreenActive && hud.oxygen < 35
       ? Number((((35 - hud.oxygen) / 35) * 0.85).toFixed(3))
@@ -168,124 +171,130 @@ export function HudOverlay({ paused = false, onRestartRun, onQuitToTitle }) {
       />
       <div className="visor-glow-frame" aria-hidden="true" />
 
-      <div className="visor-top-row">
-        <div className="visor-o2-block">
-          <div className="visor-label-row">
-            <span className="visor-label">O₂ SUPPLY</span>
-            <span
-              className={`visor-o2-value ${isLowOxygen ? 'text-danger' : ''}`}
-            >
-              {hud.oxygen}%
-            </span>
+      {!hideHudDuringJumpscare ? (
+        <div className="visor-top-row">
+          <div className="visor-o2-block">
+            <div className="visor-label-row">
+              <span className="visor-label">O₂ SUPPLY</span>
+              <span
+                className={`visor-o2-value ${isLowOxygen ? 'text-danger' : ''}`}
+              >
+                {hud.oxygen}%
+              </span>
+            </div>
+            <div className="visor-o2-track">
+              <div
+                className={`visor-o2-fill ${
+                  hud.oxygen < 30
+                    ? 'o2-critical'
+                    : hud.oxygen < 60
+                      ? 'o2-warn'
+                      : ''
+                }`}
+                style={{ width: `${hud.oxygen}%` }}
+              />
+            </div>
+            <div className="visor-sub-row">
+              <span
+                className={
+                  isSilentHold
+                    ? 'text-calm'
+                    : isHeard || isGasping
+                      ? 'text-danger'
+                      : ''
+                }
+              >
+                {breathTag}
+              </span>
+              {hud.isBlinking ? (
+                <span className="visor-flag">BLINK</span>
+              ) : null}
+              {hud.isTalking ? (
+                <span className="visor-flag visor-flag-danger">VOICE</span>
+              ) : null}
+              {hud.excessiveMotion ? (
+                <span className="visor-flag visor-flag-danger">FLINCH</span>
+              ) : null}
+            </div>
           </div>
-          <div className="visor-o2-track">
+
+          <div className="visor-center-stack">
+            <div className="visor-compass">
+              <span
+                className={`compass-arrow ${hud.exitUnlocked ? 'text-ready' : ''}`}
+                style={{ transform: `rotate(${hud.compassAngleDeg}deg)` }}
+                aria-hidden="true"
+              >
+                ▲
+              </span>
+              <span
+                className={`compass-target ${hud.exitUnlocked ? 'text-ready' : ''}`}
+              >
+                {hud.compassLabel} · {hud.compassDist}m
+              </span>
+            </div>
             <div
-              className={`visor-o2-fill ${
-                hud.oxygen < 30
-                  ? 'o2-critical'
-                  : hud.oxygen < 60
-                    ? 'o2-warn'
-                    : ''
-              }`}
-              style={{ width: `${hud.oxygen}%` }}
-            />
-          </div>
-          <div className="visor-sub-row">
-            <span
-              className={
-                isSilentHold
-                  ? 'text-calm'
-                  : isHeard || isGasping
-                    ? 'text-danger'
-                    : ''
-              }
+              className={`visor-objective ${hud.exitUnlocked ? 'objective-unlocked' : ''}`}
             >
-              {breathTag}
-            </span>
-            {hud.isBlinking ? <span className="visor-flag">BLINK</span> : null}
-            {hud.isTalking ? (
-              <span className="visor-flag visor-flag-danger">VOICE</span>
-            ) : null}
-            {hud.excessiveMotion ? (
-              <span className="visor-flag visor-flag-danger">FLINCH</span>
-            ) : null}
+              {hud.exitUnlocked
+                ? 'AIRLOCK UNLOCKED: REACH NORTH EXIT'
+                : `POWER RESTORED: ${hud.breakersDone} / ${hud.breakersTotal}`}
+            </div>
           </div>
-        </div>
 
-        <div className="visor-center-stack">
-          <div className="visor-compass">
-            <span
-              className={`compass-arrow ${hud.exitUnlocked ? 'text-ready' : ''}`}
-              style={{ transform: `rotate(${hud.compassAngleDeg}deg)` }}
-              aria-hidden="true"
-            >
-              ▲
+          <div className="visor-vitals-block">
+            <span className="visor-mode-pill">
+              {hud.mode === 'live' ? 'BIOMETRIC' : 'SIMULATED'}
             </span>
-            <span
-              className={`compass-target ${hud.exitUnlocked ? 'text-ready' : ''}`}
-            >
-              {hud.compassLabel} · {hud.compassDist}m
+            <span className="visor-bpm">
+              {hud.pulseBpm > 0 ? `${hud.pulseBpm} BPM` : '-- BPM'}
             </span>
           </div>
-          <div
-            className={`visor-objective ${hud.exitUnlocked ? 'objective-unlocked' : ''}`}
-          >
-            {hud.exitUnlocked
-              ? 'AIRLOCK UNLOCKED: REACH NORTH EXIT'
-              : `POWER RESTORED: ${hud.breakersDone} / ${hud.breakersTotal}`}
-          </div>
         </div>
+      ) : null}
 
-        <div className="visor-vitals-block">
-          <span className="visor-mode-pill">
-            {hud.mode === 'live' ? 'BIOMETRIC' : 'SIMULATED'}
-          </span>
-          <span className="visor-bpm">
-            {hud.pulseBpm > 0 ? `${hud.pulseBpm} BPM` : '-- BPM'}
-          </span>
+      {!hideHudDuringJumpscare ? (
+        <div className="visor-mid-stack">
+          {!paused && !endScreenActive && hud.powerNotice ? (
+            <div className="visor-power-notice" role="status">
+              {hud.powerNotice}
+            </div>
+          ) : null}
+
+          {!paused && !endScreenActive && fallbackBannerActive ? (
+            <div className="visor-fallback-banner" role="alert">
+              CAMERA SIGNAL LOST: KEYBOARD OVERRIDE ACTIVE [HOLD SPACE = HOLD
+              BREATH]
+            </div>
+          ) : !paused && !endScreenActive && hud.warningHint ? (
+            <div className="visor-toast" role="status">
+              {hud.warningHint}
+            </div>
+          ) : null}
+
+          {!paused && !endScreenActive && hud.interactPrompt ? (
+            <div className="visor-interact-box">
+              <div className="visor-interact-text">{hud.interactPrompt}</div>
+              {hud.interactProgress > 0 ? (
+                <div className="visor-interact-track">
+                  <div
+                    className="visor-interact-fill"
+                    style={{
+                      width: `${Math.round(hud.interactProgress * 100)}%`,
+                    }}
+                  />
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {!paused && !endScreenActive && !hud.pointerLocked ? (
+            <div className="visor-lock-prompt">
+              Click to Lock Mouse / ESC to Release
+            </div>
+          ) : null}
         </div>
-      </div>
-
-      <div className="visor-mid-stack">
-        {!paused && !endScreenActive && hud.powerNotice ? (
-          <div className="visor-power-notice" role="status">
-            {hud.powerNotice}
-          </div>
-        ) : null}
-
-        {!paused && !endScreenActive && fallbackBannerActive ? (
-          <div className="visor-fallback-banner" role="alert">
-            CAMERA SIGNAL LOST: KEYBOARD OVERRIDE ACTIVE [HOLD SPACE = HOLD
-            BREATH]
-          </div>
-        ) : !paused && !endScreenActive && hud.warningHint ? (
-          <div className="visor-toast" role="status">
-            {hud.warningHint}
-          </div>
-        ) : null}
-
-        {!paused && !endScreenActive && hud.interactPrompt ? (
-          <div className="visor-interact-box">
-            <div className="visor-interact-text">{hud.interactPrompt}</div>
-            {hud.interactProgress > 0 ? (
-              <div className="visor-interact-track">
-                <div
-                  className="visor-interact-fill"
-                  style={{
-                    width: `${Math.round(hud.interactProgress * 100)}%`,
-                  }}
-                />
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        {!paused && !endScreenActive && !hud.pointerLocked ? (
-          <div className="visor-lock-prompt">
-            Click to Lock Mouse / ESC to Release
-          </div>
-        ) : null}
-      </div>
+      ) : null}
 
       {hud.caught ? (
         <CaughtOverlay
@@ -303,14 +312,16 @@ export function HudOverlay({ paused = false, onRestartRun, onQuitToTitle }) {
         />
       ) : null}
 
-      <div className="visor-bottom-hints">
-        <span>WASD Move</span>
-        <span>Mouse / ←·→ Look</span>
-        <span>Hold Space: Hold Breath</span>
-        <span>Hold E: Breaker</span>
-        <span>P Pause</span>
-        <span>M Gasp · B Blink · T Talk · F Flinch</span>
-      </div>
+      {!hideHudDuringJumpscare ? (
+        <div className="visor-bottom-hints">
+          <span>WASD Move</span>
+          <span>Mouse / ←·→ Look</span>
+          <span>Hold Space: Hold Breath</span>
+          <span>Hold E: Breaker</span>
+          <span>P Pause</span>
+          <span>M Gasp · B Blink · T Talk · F Flinch</span>
+        </div>
+      ) : null}
     </div>
   );
 }
