@@ -47,6 +47,15 @@ const CAMERA_PUNCH_DURATION = 0.12;
 const EXHALE_GASP_HOLD_THRESHOLD = 2.0;
 const POWER_NOTICE_DURATION = 3.0;
 
+const TEXTURE_BASE = `${import.meta.env.BASE_URL}assets/textures/`;
+const FACILITY_TEXTURES = [
+  ['concrete_dirty', `${TEXTURE_BASE}concrete_dirty.png`],
+  ['corridor_floor', `${TEXTURE_BASE}corridor_floor.png`],
+  ['dirty_floor', `${TEXTURE_BASE}dirty_floor.png`],
+  ['grunge_tile', `${TEXTURE_BASE}grunge_tile.png`],
+  ['rust_metal', `${TEXTURE_BASE}rust_metal.png`],
+];
+
 const BREATH_SPAM_WINDOW_MS = 1500;
 const BREATH_SPAM_THRESHOLD = 2; // > 2 toggles inside 1.5s triggers ragged breath
 
@@ -136,6 +145,7 @@ export class PlayScene extends Phaser.Scene {
     this.activeBreakerIndex = -1;
     this.breakerHoldTimer = 0;
     this.breakerSparks = null;
+    this.corridorFixtures = [];
     this.exitDoor = null;
     this.powerNoticeTimer = 0;
     this.breathHoldDurationSec = 0;
@@ -204,6 +214,7 @@ export class PlayScene extends Phaser.Scene {
     this.activeBreakerIndex = -1;
     this.breakerHoldTimer = 0;
     this.breakerSparks = null;
+    this.corridorFixtures = [];
     this.exitDoor = null;
     this.powerNoticeTimer = 0;
     this.breathHoldDurationSec = 0;
@@ -215,16 +226,37 @@ export class PlayScene extends Phaser.Scene {
     this.longestHoldSec = 0;
   }
 
+  preload() {
+    this.load.on(
+      Phaser.Loader.Events.FILE_LOAD_ERROR,
+      this.#onAssetLoadError,
+      this,
+    );
+    for (let i = 0; i < FACILITY_TEXTURES.length; i += 1) {
+      const [key, url] = FACILITY_TEXTURES[i];
+      if (!this.textures.exists(key)) {
+        this.load.image(key, url);
+      }
+    }
+  }
+
   create() {
     const { width, height } = this.scale;
     this.hasWebGL = this.renderer.type === Phaser.WEBGL;
 
     this.#ensureProceduralTextures();
+    for (let i = 0; i < FACILITY_TEXTURES.length; i += 1) {
+      const tex = this.textures.get(FACILITY_TEXTURES[i][0]);
+      tex?.setFilter?.(Phaser.Textures.FilterMode.NEAREST);
+      tex?.setWrap?.(Phaser.Textures.WrapMode.REPEAT);
+    }
+
     this.horrorAudio = new HorrorAudio();
     const initialVolume = this.registry.get('masterVolume');
     this.horrorAudio.setMasterVolume(
       typeof initialVolume === 'number' ? initialVolume : 0.75,
     );
+    void this.horrorAudio.preloadAssets();
     this.prevBioMode = bioState.mode;
 
     if (this.hasWebGL) {
@@ -342,6 +374,7 @@ export class PlayScene extends Phaser.Scene {
       this.stalkerPos.z,
     );
     this.#updateFlashlightAndFill(time, dt, preStalkerDist);
+    this.#updateCorridorFixtures(time);
     this.#updateAntiSpam(dt, time);
     this.#updateOxygenAndFilters(dt);
     this.#updateBlinkMechanic(dt);
@@ -526,30 +559,31 @@ export class PlayScene extends Phaser.Scene {
       this.blurFilter.setActive(false);
     }
 
-    this.horrorAudio?.setPaused(false);
     this.horrorAudio?.reset();
     this.game?.events?.emit('run-restarted');
   }
 
   #createWorld3D(width, height) {
     const world = this.add.world3D(width / 2, height / 2, width, height);
-    world.setBackgroundColor(0x060910);
-    world.setAmbientColor(0x222a3a);
-    world.setFog(0x060910, 4, 20);
+    world.setBackgroundColor(0x05070c);
+    world.setAmbientColor(0x1b2230);
+    world.setFog(0x05070c, 3.2, 16.5);
     world.setGlow(2.0, 1.2, 0.25);
-    world.setTiledLights(16);
+    world.setTiledLights(12);
 
     // Generous near plane avoids depth-buffer z-fighting on corridor walls and decals.
     world.camera.setPerspective(62, 0.18, 45);
 
     // Floor & ceiling planes (ceiling rotated 180 deg on X so its visible face points down).
     world
-      .addPlane(0, 0, 0, WORLD_WIDTH, WORLD_DEPTH, 'ps1-floor')
-      .setTextureRepeat(GRID_COLS, GRID_ROWS);
-    world
-      .addPlane(0, WALL_HEIGHT, 0, WORLD_WIDTH, WORLD_DEPTH, 'ps1-ceiling')
+      .addPlane(0, 0, 0, WORLD_WIDTH, WORLD_DEPTH, 'corridor_floor')
       .setTextureRepeat(GRID_COLS, GRID_ROWS)
-      .setRotation(Math.PI, 0, 0);
+      .setTint(0xc8d0da);
+    world
+      .addPlane(0, WALL_HEIGHT, 0, WORLD_WIDTH, WORLD_DEPTH, 'grunge_tile')
+      .setTextureRepeat(GRID_COLS, GRID_ROWS)
+      .setRotation(Math.PI, 0, 0)
+      .setTint(0x6e7884);
 
     // Build walls, pillars, and dark-metal hiding alcoves from the 18x18 grid.
     for (let row = 0; row < GRID_ROWS; row += 1) {
@@ -559,61 +593,58 @@ export class PlayScene extends Phaser.Scene {
 
         const wx = cellToWorldX(col);
         const wz = cellToWorldZ(row);
-        const textureKey = ch === 'M' ? 'ps1-metal' : 'ps1-wall';
-        world.addBox(
-          wx,
-          WALL_HEIGHT * 0.5,
-          wz,
-          CELL_SIZE,
-          WALL_HEIGHT,
-          CELL_SIZE,
-          textureKey,
-        );
+        const isAlcoveWall = ch === 'M';
+        world
+          .addBox(
+            wx,
+            WALL_HEIGHT * 0.5,
+            wz,
+            CELL_SIZE,
+            WALL_HEIGHT,
+            CELL_SIZE,
+            isAlcoveWall ? 'grunge_tile' : 'concrete_dirty',
+          )
+          .setTextureRepeat(1, 1.6)
+          .setTint(isAlcoveWall ? 0x627080 : 0x8e99a6);
       }
     }
 
-    // Grime decals at central hub and wing intersections.
-    world.addDecal(
-      cellToWorldX(8),
-      0,
-      cellToWorldZ(8),
-      0,
-      1,
-      0,
-      1.8,
-      'ps1-decal-grime',
-      null,
-      0.4,
-    );
-    world.addDecal(
-      cellToWorldX(4),
-      0,
-      cellToWorldZ(5),
-      0,
-      1,
-      0,
-      1.5,
-      'ps1-decal-grime',
-      null,
-      1.8,
-    );
-    world.addDecal(
-      cellToWorldX(13),
-      0,
-      cellToWorldZ(11),
-      0,
-      1,
-      0,
-      1.6,
-      'ps1-decal-grime',
-      null,
-      2.4,
-    );
+    // Damp dirty_floor patches and dark grime decals across junctions & damp wings.
+    const dampPatches = [
+      { col: 8, row: 8, size: 2.3, rot: 0.4 },
+      { col: 4, row: 5, size: 1.9, rot: 1.8 },
+      { col: 13, row: 11, size: 2.0, rot: 2.4 },
+      { col: 2, row: 13, size: 1.8, rot: 0.9 },
+      { col: 14, row: 4, size: 1.7, rot: 2.1 },
+    ];
+    for (let i = 0; i < dampPatches.length; i += 1) {
+      const dp = dampPatches[i];
+      const dx = cellToWorldX(dp.col);
+      const dz = cellToWorldZ(dp.row);
+      world
+        .addDecal(dx, 0, dz, 0, 1, 0, dp.size, 'dirty_floor', null, dp.rot)
+        .setTint(0x6c756c);
+      world.addDecal(
+        dx + 0.18,
+        0,
+        dz - 0.15,
+        0,
+        1,
+        0,
+        dp.size * 0.72,
+        'ps1-decal-grime',
+        null,
+        dp.rot + 0.7,
+      );
+    }
 
-    // 6 hiding alcove warning decals + dim cyan sanctuary lights.
+    // 6 hiding alcove warning decals, damp alcove floors, & dim cyan sanctuary lights.
     const alcoves = createAlcoveLightCoords();
     for (let i = 0; i < alcoves.length; i += 1) {
       const al = alcoves[i];
+      world
+        .addDecal(al.x, 0, al.z, 0, 1, 0, 1.9, 'dirty_floor', null, i * 0.8)
+        .setTint(0x657065);
       world.addDecal(
         al.doorX,
         0,
@@ -626,19 +657,53 @@ export class PlayScene extends Phaser.Scene {
         null,
         al.doorHorizontal ? Math.PI * 0.5 : 0,
       );
-      world.addLight(al.x, WALL_HEIGHT - 0.55, al.z, 4.5, 0x3b667a, 0.9);
+      world.addLight(al.x, WALL_HEIGHT - 0.55, al.z, 4.0, 0x3b667a, 0.9);
     }
 
-    // Emergency corridor point lights + unlit glowing ceiling bulbs.
+    // Emergency corridor point lights + rust_metal fluorescent tube housings.
     const corridorLights = createCorridorLightCoords();
+    this.corridorFixtures = [];
     for (let i = 0; i < corridorLights.length; i += 1) {
       const cl = corridorLights[i];
-      world.addLight(cl.x, WALL_HEIGHT - 0.35, cl.z, 8, cl.color, 1.3);
+      const light = world.addLight(
+        cl.x,
+        WALL_HEIGHT - 0.35,
+        cl.z,
+        6.5,
+        cl.color,
+        1.3,
+      );
+      const alongX = i % 2 === 1;
       world
-        .addBox(cl.x, WALL_HEIGHT - 0.06, cl.z, 0.28, 0.08, 0.28)
+        .addBox(
+          cl.x,
+          WALL_HEIGHT - 0.03,
+          cl.z,
+          alongX ? 1.15 : 0.22,
+          0.06,
+          alongX ? 0.22 : 1.15,
+          'rust_metal',
+        )
+        .setTint(0x64748b);
+      const tubeMesh = world
+        .addBox(
+          cl.x,
+          WALL_HEIGHT - 0.075,
+          cl.z,
+          alongX ? 0.96 : 0.09,
+          0.045,
+          alongX ? 0.09 : 0.96,
+        )
         .setTint(cl.color)
         .setLighting(false)
-        .setGlow(0.8);
+        .setGlow(0.85);
+      this.corridorFixtures.push({
+        light,
+        tubeMesh,
+        baseIntensity: 1.3,
+        flicker: i === 0 || i === 4,
+        seed: i * 1.9 + 0.7,
+      });
     }
 
     // 3 Circuit Breakers mounted onto adjacent walls.
@@ -659,9 +724,23 @@ export class PlayScene extends Phaser.Scene {
           mountedXAxis ? 0.28 : 0.56,
           0.78,
           mountedXAxis ? 0.56 : 0.28,
-          'ps1-metal',
+          'rust_metal',
         )
-        .setTint(0x94a3b8);
+        .setTint(0xb0b8c2);
+
+      // Vertical conduit drop feeding the breaker housing cleanly from the ceiling.
+      world
+        .addCylinder(
+          bx - cfg.wallDx * 0.04,
+          2.47,
+          bz - cfg.wallDz * 0.04,
+          0.045,
+          1.46,
+          'rust_metal',
+          null,
+          8,
+        )
+        .setTint(0x88929e);
 
       const indX = bx - cfg.wallDx * 0.16;
       const indZ = bz - cfg.wallDz * 0.16;
@@ -735,9 +814,11 @@ export class PlayScene extends Phaser.Scene {
         exitOnX ? 0.3 : 1.85,
         WALL_HEIGHT - 0.05,
         exitOnX ? 1.85 : 0.3,
-        'ps1-metal',
+        'rust_metal',
       )
-      .setTint(0xcbd5e1);
+      .setTint(0xb8c0cc);
+
+    this.#createFacilityClutter(world, alcoves, exitCfg);
 
     const statusBar = world
       .addBox(
@@ -823,6 +904,174 @@ export class PlayScene extends Phaser.Scene {
     this.#updateFlashlightAndFill(0, 0, 20);
     this.#updateStalkerBillboards();
     this.#updateCompassTelemetry();
+  }
+
+  #createFacilityClutter(world, alcoves, exitCfg) {
+    // 1. Overhead rust_metal conduit pipes running beneath the 3.2m ceiling (zero floor collision).
+    const pipeY = WALL_HEIGHT - 0.13;
+    const spanLen = (GRID_COLS - 2) * CELL_SIZE;
+    const xPipeRows = [5, 11];
+    for (let i = 0; i < xPipeRows.length; i += 1) {
+      const pz = cellToWorldZ(xPipeRows[i]) - 0.35;
+      world
+        .addCylinder(0, pipeY, pz, 0.075, spanLen, 'rust_metal', null, 8)
+        .setRotation(0, 0, Math.PI * 0.5)
+        .setTextureRepeat(1, 10)
+        .setTint(0x9ca3af);
+      world
+        .addCylinder(
+          0,
+          pipeY + 0.02,
+          pz + 0.18,
+          0.045,
+          spanLen,
+          'rust_metal',
+          null,
+          8,
+        )
+        .setRotation(0, 0, Math.PI * 0.5)
+        .setTextureRepeat(1, 12)
+        .setTint(0x7c8490);
+    }
+
+    const zPipeCols = [4, 13];
+    for (let i = 0; i < zPipeCols.length; i += 1) {
+      const px = cellToWorldX(zPipeCols[i]) + 0.35;
+      world
+        .addCylinder(px, pipeY - 0.05, 0, 0.065, spanLen, 'rust_metal', null, 8)
+        .setRotation(Math.PI * 0.5, 0, 0)
+        .setTextureRepeat(1, 10)
+        .setTint(0x9ca3af);
+    }
+
+    // 2. Interior pillar baseboard collars & wall pilasters (merged horizontal runs avoid z-fighting).
+    for (let row = 3; row <= 14; row += 1) {
+      let col = 2;
+      while (col <= 15) {
+        if (FACILITY_GRID[row][col] !== '#') {
+          col += 1;
+          continue;
+        }
+        const startCol = col;
+        while (col + 1 <= 15 && FACILITY_GRID[row][col + 1] === '#') {
+          col += 1;
+        }
+        const endCol = col;
+        const runCols = endCol - startCol + 1;
+        const centerX = (cellToWorldX(startCol) + cellToWorldX(endCol)) * 0.5;
+        const wz = cellToWorldZ(row);
+        const spanW = runCols * CELL_SIZE + 0.05;
+
+        world
+          .addBox(centerX, 0.08, wz, spanW, 0.16, 2.05, 'rust_metal')
+          .setTextureRepeat(2 * runCols, 0.25)
+          .setTint(0x7d8590);
+        world
+          .addBox(
+            centerX,
+            WALL_HEIGHT - 0.06,
+            wz,
+            spanW,
+            0.12,
+            2.05,
+            'rust_metal',
+          )
+          .setTextureRepeat(2 * runCols, 0.25)
+          .setTint(0x707884);
+
+        for (let c = startCol; c <= endCol; c += 1) {
+          if ((c === 6 || c === 11) && row % 2 === 0) {
+            const wx = cellToWorldX(c);
+            world
+              .addBox(wx, WALL_HEIGHT * 0.5, wz, 2.04, 3.14, 0.24, 'rust_metal')
+              .setTextureRepeat(1, 2)
+              .setTint(0x88909c);
+            world
+              .addBox(wx, WALL_HEIGHT * 0.5, wz, 0.24, 3.14, 2.04, 'rust_metal')
+              .setTextureRepeat(1, 2)
+              .setTint(0x88909c);
+          }
+        }
+        col += 1;
+      }
+    }
+
+    // 3. Overhead metal header beams framing each hiding alcove doorway & Exit Airlock.
+    for (let i = 0; i < alcoves.length; i += 1) {
+      const al = alcoves[i];
+      const beamX = (al.x + al.doorX) * 0.5;
+      const beamZ = (al.z + al.doorZ) * 0.5;
+      world
+        .addBox(
+          beamX,
+          2.84,
+          beamZ,
+          al.doorHorizontal ? 0.24 : 1.96,
+          0.68,
+          al.doorHorizontal ? 1.96 : 0.24,
+          'rust_metal',
+        )
+        .setTextureRepeat(1.5, 0.5)
+        .setTint(0x7c8694);
+    }
+
+    const exitOnX = exitCfg.wallDx !== 0;
+    world
+      .addBox(
+        exitCfg.x + exitCfg.wallDx * 0.72,
+        2.84,
+        exitCfg.z + exitCfg.wallDz * 0.72,
+        exitOnX ? 0.28 : 1.96,
+        0.68,
+        exitOnX ? 1.96 : 0.28,
+        'rust_metal',
+      )
+      .setTextureRepeat(1.5, 0.5)
+      .setTint(0x9aa4b2);
+
+    // 4. Two dead broken fluorescent tube housings in outer patrol wings (zero extra lights).
+    const deadTubes = [
+      { col: 2, row: 2, alongX: true },
+      { col: 15, row: 14, alongX: false },
+    ];
+    for (let i = 0; i < deadTubes.length; i += 1) {
+      const dt = deadTubes[i];
+      const tx = cellToWorldX(dt.col);
+      const tz = cellToWorldZ(dt.row);
+      world
+        .addBox(
+          tx,
+          WALL_HEIGHT - 0.03,
+          tz,
+          dt.alongX ? 1.15 : 0.22,
+          0.06,
+          dt.alongX ? 0.22 : 1.15,
+          'rust_metal',
+        )
+        .setTint(0x525a66);
+      world
+        .addBox(
+          tx,
+          WALL_HEIGHT - 0.075,
+          tz,
+          dt.alongX ? 0.96 : 0.09,
+          0.045,
+          dt.alongX ? 0.09 : 0.96,
+        )
+        .setTint(0x1f2630);
+    }
+  }
+
+  #updateCorridorFixtures(time) {
+    for (let i = 0; i < this.corridorFixtures.length; i += 1) {
+      const fx = this.corridorFixtures[i];
+      if (!fx.flicker) continue;
+      const w =
+        Math.sin(time * 0.023 + fx.seed) * Math.cos(time * 0.061 + fx.seed);
+      const factor = w < -0.68 ? 0.22 : w < -0.45 ? 0.55 : 1.0;
+      fx.light.setIntensity(fx.baseIntensity * factor);
+      fx.tubeMesh.setGlow(0.85 * factor);
+    }
   }
 
   #createVisorFilters() {
@@ -1747,7 +1996,18 @@ export class PlayScene extends Phaser.Scene {
     gameState.pointerLocked = Boolean(isLocked || document.pointerLockElement);
   }
 
+  #onAssetLoadError = (file) => {
+    console.warn(
+      `[PlayScene] Failed loading asset "${file?.key ?? 'unknown'}", using procedural fallback.`,
+    );
+  };
+
   #onShutdown() {
+    this.load?.off(
+      Phaser.Loader.Events.FILE_LOAD_ERROR,
+      this.#onAssetLoadError,
+      this,
+    );
     if (this.boundCanvas) {
       this.boundCanvas.removeEventListener('click', this.#onCanvasClick);
       this.boundCanvas = null;
@@ -1809,6 +2069,7 @@ export class PlayScene extends Phaser.Scene {
     this.keys = null;
     this.roamNodes = [];
     this.breakers = [];
+    this.corridorFixtures = [];
     this.exitDoor = null;
   }
 
@@ -1819,7 +2080,7 @@ export class PlayScene extends Phaser.Scene {
   }
 
   #ensureProceduralTextures() {
-    this.#buildCanvasTexture('ps1-wall', 64, 64, (ctx, w, h) => {
+    this.#buildCanvasTexture('concrete_dirty', 64, 64, (ctx, w, h) => {
       ctx.fillStyle = '#566070';
       ctx.fillRect(0, 0, w, h);
       for (let y = 0; y < h; y += 1) {
@@ -1839,7 +2100,7 @@ export class PlayScene extends Phaser.Scene {
       ctx.fillRect(0, 0, w, 2);
     });
 
-    this.#buildCanvasTexture('ps1-metal', 64, 64, (ctx, w, h) => {
+    this.#buildCanvasTexture('rust_metal', 64, 64, (ctx, w, h) => {
       ctx.fillStyle = '#314054';
       ctx.fillRect(0, 0, w, h);
       for (let y = 0; y < h; y += 4) {
@@ -1861,7 +2122,7 @@ export class PlayScene extends Phaser.Scene {
       }
     });
 
-    this.#buildCanvasTexture('ps1-floor', 64, 64, (ctx, w, h) => {
+    this.#buildCanvasTexture('corridor_floor', 64, 64, (ctx, w, h) => {
       ctx.fillStyle = '#384150';
       ctx.fillRect(0, 0, w, h);
       for (let y = 0; y < h; y += 1) {
@@ -1879,7 +2140,7 @@ export class PlayScene extends Phaser.Scene {
       ctx.fillRect(0, h / 2, w, 1);
     });
 
-    this.#buildCanvasTexture('ps1-ceiling', 64, 64, (ctx, w, h) => {
+    this.#buildCanvasTexture('grunge_tile', 64, 64, (ctx, w, h) => {
       ctx.fillStyle = '#2c3442';
       ctx.fillRect(0, 0, w, h);
       ctx.strokeStyle = '#404b5e';
@@ -1888,6 +2149,19 @@ export class PlayScene extends Phaser.Scene {
       ctx.fillStyle = '#1a202b';
       for (let y = 14; y < 50; y += 6) {
         ctx.fillRect(14, y, 36, 3);
+      }
+    });
+
+    this.#buildCanvasTexture('dirty_floor', 64, 64, (ctx, w, h) => {
+      ctx.fillStyle = '#2d332c';
+      ctx.fillRect(0, 0, w, h);
+      for (let y = 0; y < h; y += 2) {
+        for (let x = 0; x < w; x += 2) {
+          const hash = ((x * 49979687) ^ (y * 67867967)) & 255;
+          const v = 38 + (hash % 28);
+          ctx.fillStyle = `rgb(${v}, ${v + 6}, ${v - 2})`;
+          ctx.fillRect(x, y, 2, 2);
+        }
       }
     });
 

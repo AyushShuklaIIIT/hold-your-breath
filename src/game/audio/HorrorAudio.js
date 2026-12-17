@@ -1,6 +1,73 @@
+const AUDIO_BASE = `${import.meta.env.BASE_URL}assets/audio/`;
+const AUDIO_FILES = {
+  industrial_drone: `${AUDIO_BASE}industrial_drone.mp3`,
+  pipe_clang: `${AUDIO_BASE}pipe_clang.mp3`,
+  metal_groan: `${AUDIO_BASE}metal_groan.mp3`,
+  whisper: `${AUDIO_BASE}whisper.mp3`,
+};
+
+const rawAudioCache = new Map();
+const rawAudioPending = new Map();
+
+function loadArrayBufferXhr(url) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('GET', url, true);
+    xhr.responseType = 'arraybuffer';
+    xhr.onload = () => {
+      if (xhr.status === 0 || (xhr.status >= 200 && xhr.status < 300)) {
+        if (xhr.response instanceof ArrayBuffer) {
+          resolve(xhr.response);
+          return;
+        }
+      }
+      reject(new Error(`XHR ${xhr.status} for ${url}`));
+    };
+    xhr.onerror = () => reject(new Error(`XHR error for ${url}`));
+    xhr.send();
+  });
+}
+
+async function fetchCachedAudioBytes(url) {
+  if (rawAudioCache.has(url)) {
+    return rawAudioCache.get(url);
+  }
+  if (rawAudioPending.has(url)) {
+    return rawAudioPending.get(url);
+  }
+
+  const job = (async () => {
+    let buffer = null;
+    try {
+      const response = await fetch(url);
+      if (response.ok) {
+        buffer = await response.arrayBuffer();
+      }
+    } catch {
+      // Packaged file:// builds may reject fetch(); fall back to XHR arraybuffer.
+    }
+
+    if (!buffer) {
+      buffer = await loadArrayBufferXhr(url);
+    }
+
+    rawAudioCache.set(url, buffer);
+    return buffer;
+  })().finally(() => {
+    rawAudioPending.delete(url);
+  });
+
+  rawAudioPending.set(url, job);
+  return job;
+}
+
+function randomRange(min, max) {
+  return min + Math.random() * (max - min);
+}
+
 /**
- * Zero-asset Web Audio API horror soundscape synthesizer.
- * Lazily unlocks on first user gesture and closes all nodes cleanly on destroy().
+ * Zero-asset + preloaded MP3 Web Audio API horror soundscape synthesizer.
+ * Lazily unlocks on first user gesture and cleans up all nodes on pause/end/destroy.
  */
 export class HorrorAudio {
   #ctx = null;
@@ -12,15 +79,72 @@ export class HorrorAudio {
   #droneOscB = null;
   #droneFilter = null;
   #droneGain = null;
+  #droneBufferSource = null;
+  #droneBufferGain = null;
   #noiseBuffer = null;
+  #decodedBuffers = new Map();
+  #decodePending = new Map();
+  #activeSources = new Set();
   #heartbeatTimerMs = 0;
   #footstepTimerMs = 0;
+  #scareTimerSec = 0;
+  #nextScareSec = randomRange(14, 26);
+  #whisperTimerSec = 0;
+  #nextWhisperSec = 15;
+  #whisperActive = false;
   #lastStepAudioTime = -10;
   #wasInStepRange = false;
   #masterVolume = 0.75;
   #paused = false;
   #ended = false;
   #destroyed = false;
+
+  async preloadAssets() {
+    if (this.#destroyed) return;
+
+    const entries = Object.entries(AUDIO_FILES);
+    await Promise.all(
+      entries.map(async ([key, url]) => {
+        try {
+          const bytes = await fetchCachedAudioBytes(url);
+          if (this.#destroyed || !this.#ctx || this.#decodedBuffers.has(key)) {
+            return;
+          }
+          if (this.#decodePending.has(key)) {
+            await this.#decodePending.get(key);
+            return;
+          }
+
+          const decodeJob = this.#ctx
+            .decodeAudioData(bytes.slice(0))
+            .then((decoded) => {
+              if (!this.#destroyed && decoded) {
+                this.#decodedBuffers.set(key, decoded);
+                if (
+                  key === 'industrial_drone' &&
+                  !this.#paused &&
+                  !this.#ended &&
+                  this.#ctx?.state === 'running'
+                ) {
+                  this.#startDroneLoop();
+                }
+              }
+            })
+            .catch((err) => {
+              console.warn(`[HorrorAudio] Failed decoding ${key}:`, err);
+            })
+            .finally(() => {
+              this.#decodePending.delete(key);
+            });
+
+          this.#decodePending.set(key, decodeJob);
+          await decodeJob;
+        } catch (err) {
+          console.warn(`[HorrorAudio] Failed loading ${key}:`, err);
+        }
+      }),
+    );
+  }
 
   setMasterVolume(volume) {
     const clamped = Math.max(0, Math.min(1, Number(volume) || 0));
@@ -38,6 +162,8 @@ export class HorrorAudio {
 
     const now = this.#ctx.currentTime;
     if (this.#paused) {
+      this.#stopDroneLoop();
+      this.#stopAllActiveOneShots();
       if (this.#heartbeatGain) {
         this.#heartbeatGain.gain.cancelScheduledValues(now);
         this.#heartbeatGain.gain.setValueAtTime(0, now);
@@ -50,7 +176,16 @@ export class HorrorAudio {
       }
     } else {
       if (this.#ctx.state === 'suspended') {
-        this.#ctx.resume().catch(() => {});
+        this.#ctx
+          .resume()
+          .then(() => {
+            if (!this.#destroyed && !this.#paused && !this.#ended) {
+              this.#startDroneLoop();
+            }
+          })
+          .catch(() => {});
+      } else if (!this.#ended) {
+        this.#startDroneLoop();
       }
       if (this.#heartbeatGain && !this.#ended) {
         this.#heartbeatGain.gain.cancelScheduledValues(now);
@@ -103,8 +238,17 @@ export class HorrorAudio {
     }
 
     if (!this.#paused && this.#ctx.state === 'suspended') {
-      this.#ctx.resume().catch(() => {});
+      this.#ctx
+        .resume()
+        .then(() => {
+          if (!this.#destroyed && !this.#paused && !this.#ended) {
+            this.#startDroneLoop();
+          }
+        })
+        .catch(() => {});
     }
+
+    void this.preloadAssets();
   }
 
   setEnded(ended) {
@@ -112,6 +256,10 @@ export class HorrorAudio {
     this.#heartbeatTimerMs = 0;
     this.#footstepTimerMs = 0;
     this.#wasInStepRange = false;
+    if (this.#ended) {
+      this.#stopDroneLoop();
+      this.#stopAllActiveOneShots();
+    }
     if (this.#destroyed || !this.#ctx) return;
 
     const now = this.#ctx.currentTime;
@@ -128,10 +276,15 @@ export class HorrorAudio {
   reset() {
     this.#heartbeatTimerMs = 0;
     this.#footstepTimerMs = 0;
+    this.#scareTimerSec = 0;
+    this.#nextScareSec = randomRange(14, 26);
+    this.#whisperTimerSec = 0;
+    this.#nextWhisperSec = 15;
     this.#lastStepAudioTime = -10;
     this.#wasInStepRange = false;
     this.#paused = false;
     this.#ended = false;
+    this.#stopAllActiveOneShots();
     if (this.#destroyed || !this.#ctx || !this.#visorFilter) return;
 
     const now = this.#ctx.currentTime;
@@ -141,7 +294,12 @@ export class HorrorAudio {
       this.#heartbeatGain.gain.setValueAtTime(1, now);
     }
     if (this.#droneGain) {
-      this.#droneGain.gain.setTargetAtTime(0.055, now, 0.06);
+      const hasRealDrone = this.#decodedBuffers.has('industrial_drone');
+      this.#droneGain.gain.setTargetAtTime(
+        hasRealDrone ? 0.025 : 0.055,
+        now,
+        0.06,
+      );
     }
     if (this.#masterGain) {
       this.#masterGain.gain.setTargetAtTime(
@@ -151,7 +309,16 @@ export class HorrorAudio {
       );
     }
     if (this.#ctx.state === 'suspended') {
-      this.#ctx.resume().catch(() => {});
+      this.#ctx
+        .resume()
+        .then(() => {
+          if (!this.#destroyed && !this.#paused && !this.#ended) {
+            this.#startDroneLoop();
+          }
+        })
+        .catch(() => {});
+    } else {
+      this.#startDroneLoop();
     }
   }
 
@@ -203,9 +370,17 @@ export class HorrorAudio {
     const o2Stress = o2 < 65 ? ((65 - o2) / 65) * 0.72 : 0;
     const heartStress = Math.max(proxHeart, bpmStress, holdStress, o2Stress);
 
+    const hasRealDrone = Boolean(this.#droneBufferSource);
+    const stressClamp = Math.min(1, heartStress);
     if (this.#droneGain) {
-      const duckedDrone = 0.055 - Math.min(1, heartStress) * 0.023;
+      const baseSynth = hasRealDrone ? 0.025 : 0.055;
+      const duckedDrone =
+        baseSynth - stressClamp * (hasRealDrone ? 0.01 : 0.023);
       this.#droneGain.gain.setTargetAtTime(duckedDrone, now, 0.12);
+    }
+    if (this.#droneBufferGain) {
+      const duckedLoop = 0.16 - stressClamp * 0.05;
+      this.#droneBufferGain.gain.setTargetAtTime(duckedLoop, now, 0.15);
     }
 
     if (heartStress <= 0.02) {
@@ -252,6 +427,23 @@ export class HorrorAudio {
     } else {
       this.#wasInStepRange = false;
       this.#footstepTimerMs = 0;
+    }
+
+    const dtSec = deltaMs / 1000;
+    this.#scareTimerSec += dtSec;
+    if (this.#scareTimerSec >= this.#nextScareSec) {
+      this.#scareTimerSec = 0;
+      this.#nextScareSec = randomRange(14, 28);
+      this.#playRandomIndustrialScare();
+    }
+
+    if (!this.#whisperActive) {
+      this.#whisperTimerSec += dtSec;
+      if (this.#whisperTimerSec >= this.#nextWhisperSec) {
+        this.#whisperTimerSec = 0;
+        this.#nextWhisperSec = randomRange(38, 60);
+        this.#playPassingWhisper();
+      }
     }
   }
 
@@ -539,6 +731,10 @@ export class HorrorAudio {
   destroy() {
     if (this.#destroyed) return;
     this.#destroyed = true;
+    this.#stopDroneLoop();
+    this.#stopAllActiveOneShots();
+    this.#decodedBuffers.clear();
+    this.#decodePending.clear();
 
     try {
       this.#droneOscA?.stop();
@@ -574,6 +770,209 @@ export class HorrorAudio {
     this.#droneFilter = null;
     this.#droneGain = null;
     this.#noiseBuffer = null;
+  }
+
+  #startDroneLoop() {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#ctx ||
+      !this.#visorFilter
+    ) {
+      return;
+    }
+    const buffer = this.#decodedBuffers.get('industrial_drone');
+    if (!buffer) return;
+
+    this.#stopDroneLoop();
+
+    const now = this.#ctx.currentTime;
+    const src = this.#ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+
+    const gain = this.#ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.16, now + 0.65);
+
+    src.connect(gain);
+    gain.connect(this.#visorFilter);
+    src.start(now);
+
+    this.#droneBufferSource = src;
+    this.#droneBufferGain = gain;
+  }
+
+  #stopDroneLoop() {
+    if (this.#droneBufferSource) {
+      try {
+        this.#droneBufferSource.stop();
+      } catch {
+        // Ignore already stopped source
+      }
+      try {
+        this.#droneBufferSource.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+      this.#droneBufferSource = null;
+    }
+    if (this.#droneBufferGain) {
+      try {
+        this.#droneBufferGain.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+      this.#droneBufferGain = null;
+    }
+  }
+
+  #stopAllActiveOneShots() {
+    this.#whisperActive = false;
+    for (const entry of this.#activeSources) {
+      try {
+        entry.source.onended = null;
+        entry.source.stop();
+      } catch {
+        // Ignore stop errors
+      }
+      for (let i = 0; i < entry.nodes.length; i += 1) {
+        try {
+          entry.nodes[i].disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+      }
+    }
+    this.#activeSources.clear();
+  }
+
+  #playRandomIndustrialScare() {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const candidates = ['pipe_clang', 'metal_groan'].filter((k) =>
+      this.#decodedBuffers.has(k),
+    );
+    if (candidates.length === 0) return;
+
+    const key = candidates[Math.floor(Math.random() * candidates.length)];
+    const buffer = this.#decodedBuffers.get(key);
+    if (!buffer) return;
+
+    const now = this.#ctx.currentTime;
+    const rate = randomRange(0.9, 1.08);
+    const dur = Math.max(0.4, buffer.duration / rate);
+    const peakGain = key === 'pipe_clang' ? 0.2 : 0.24;
+
+    const src = this.#ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.setValueAtTime(rate, now);
+
+    const gain = this.#ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(
+      peakGain,
+      now + Math.min(0.18, dur * 0.2),
+    );
+    gain.gain.setValueAtTime(peakGain, now + Math.max(0.2, dur * 0.65));
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    src.connect(gain);
+    gain.connect(this.#visorFilter);
+
+    const entry = { source: src, nodes: [src, gain], kind: 'scare' };
+    this.#activeSources.add(entry);
+    src.onended = () => {
+      for (let i = 0; i < entry.nodes.length; i += 1) {
+        try {
+          entry.nodes[i].disconnect();
+        } catch {
+          // Ignore disconnect error
+        }
+      }
+      this.#activeSources.delete(entry);
+    };
+
+    src.start(now);
+    src.stop(now + dur + 0.05);
+  }
+
+  #playPassingWhisper() {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      this.#whisperActive ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const buffer = this.#decodedBuffers.get('whisper');
+    if (!buffer) return;
+
+    const now = this.#ctx.currentTime;
+    const dur = Math.max(0.5, buffer.duration);
+    const fadeIn = Math.min(1.4, dur * 0.2);
+    const fadeOutStart = Math.max(
+      fadeIn + 0.1,
+      dur - Math.min(1.6, dur * 0.25),
+    );
+    const dir = Math.random() < 0.5 ? 1 : -1;
+
+    const src = this.#ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const hp = this.#ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(250, now);
+
+    const panner = this.#ctx.createStereoPanner();
+    panner.pan.setValueAtTime(-0.92 * dir, now);
+    panner.pan.linearRampToValueAtTime(0.92 * dir, now + dur);
+
+    const gain = this.#ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.22, now + fadeIn);
+    gain.gain.setValueAtTime(0.22, now + fadeOutStart);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    src.connect(hp);
+    hp.connect(panner);
+    panner.connect(gain);
+    gain.connect(this.#compressor);
+
+    this.#whisperActive = true;
+    const entry = {
+      source: src,
+      nodes: [src, hp, panner, gain],
+      kind: 'whisper',
+    };
+    this.#activeSources.add(entry);
+    src.onended = () => {
+      this.#whisperActive = false;
+      for (let i = 0; i < entry.nodes.length; i += 1) {
+        try {
+          entry.nodes[i].disconnect();
+        } catch {
+          // Ignore disconnect error
+        }
+      }
+      this.#activeSources.delete(entry);
+    };
+
+    src.start(now);
+    src.stop(now + dur + 0.05);
   }
 
   #startCorridorDrone() {
