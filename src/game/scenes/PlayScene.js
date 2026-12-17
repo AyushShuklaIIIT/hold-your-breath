@@ -37,8 +37,8 @@ const KEY_TURN_SPEED = 2.1;
 const MOUSE_SENSITIVITY = 0.0026;
 const MAX_PITCH = 1.15;
 
-const OXYGEN_DRAIN_PER_SEC = 12.5; // 100 -> 0 in ~8s
-const OXYGEN_RECOVER_PER_SEC = 22.0;
+const OXYGEN_DRAIN_PER_SEC = 6.6; // 100 -> 0 in ~15.15s
+const OXYGEN_RECOVER_PER_SEC = 24.0; // 0 -> 100 in ~4.17s
 const FORCED_GASP_DURATION = 0.9;
 const BLINK_BLACKOUT_DURATION = 0.18;
 const STARTUP_GRACE_SECONDS = 3.0;
@@ -66,8 +66,8 @@ const STALKER_PATROL_SPEED = 1.7;
 const STALKER_STALK_SPEED = 0.8;
 const STALKER_SEARCH_SPEED = 1.55;
 const STALKER_INVESTIGATE_SPEED = 2.45;
-const STALKER_URGENT_SPEED = 2.95;
-const STALKER_CHASE_SPEED = 3.2;
+const STALKER_URGENT_SPEED = 2.75;
+const STALKER_CHASE_SPEED = 2.8;
 const STALKER_CAUGHT_DISTANCE = 1.05;
 const SEARCH_OFFSETS = [
   [2.0, 0],
@@ -1712,10 +1712,10 @@ export class PlayScene extends Phaser.Scene {
       this.hearingRepathTimer = Math.max(0, this.hearingRepathTimer - dt);
     }
 
-    const speedMult = 1 + this.breakersDone * 0.07;
+    const speedMult = 1 + this.breakersDone * 0.04;
     const chaseSpeed = Math.min(
-      PLAYER_SPEED * 0.94,
-      STALKER_CHASE_SPEED * (1 + this.breakersDone * 0.02),
+      PLAYER_SPEED * 0.85,
+      STALKER_CHASE_SPEED * speedMult,
     );
 
     const silentBreath =
@@ -1766,7 +1766,7 @@ export class PlayScene extends Phaser.Scene {
 
     const hidingSilent = hiding && silentBreath && !loudTalk && !flinch;
     const closeSoundHeard =
-      dist <= 7.5 && !hidingSilent && (!silentBreath || loudTalk || flinch);
+      dist <= 6.5 && !hidingSilent && (!silentBreath || loudTalk || flinch);
 
     // Hearing detection: silentBreath silences normal breathing & steps, not talking, flinches, or gasps.
     const noisyBreath = !silentBreath && loudGasp;
@@ -1789,7 +1789,7 @@ export class PlayScene extends Phaser.Scene {
           this.urgentInvestigate = false;
           this.lastKnownPlayerPos.x = px;
           this.lastKnownPlayerPos.z = pz;
-          this.chaseMemoryTimer = 3.8;
+          this.chaseMemoryTimer = 3.0;
           this.chaseHadLOS = true;
           this.stalkerStuckTimer = 0;
         } else if (this.stalkerState !== 'CHASE') {
@@ -1798,7 +1798,7 @@ export class PlayScene extends Phaser.Scene {
         this.#computePathTo(px, pz);
       }
     } else if (!silentBreath) {
-      const breathRange = movingNow && !hiding ? 13.0 : hiding ? 7.5 : 9.0;
+      const breathRange = movingNow && !hiding ? 11.0 : 7.0;
       if (dist <= breathRange) {
         if (hiding) {
           this.stalkerSawAlcoveEntry = true;
@@ -1865,7 +1865,7 @@ export class PlayScene extends Phaser.Scene {
         this.lastKnownPlayerPos.z = pz;
         this.investigateTarget.x = px;
         this.investigateTarget.z = pz;
-        this.chaseMemoryTimer = 3.8;
+        this.chaseMemoryTimer = 3.0;
         this.chaseHadLOS = true;
         this.stalkerStuckTimer = 0;
         this.horrorAudio.playBoneCrack(Math.max(0.35, 1 - dist / 16));
@@ -1916,7 +1916,7 @@ export class PlayScene extends Phaser.Scene {
       this.lastKnownPlayerPos.z = pz;
       this.investigateTarget.x = px;
       this.investigateTarget.z = pz;
-      this.chaseMemoryTimer = 3.8;
+      this.chaseMemoryTimer = 3.0;
       this.chaseHadLOS = true;
       if (hiding) {
         this.stalkerSawAlcoveEntry = true;
@@ -1936,7 +1936,7 @@ export class PlayScene extends Phaser.Scene {
           this.lastKnownPlayerPos.z = pz;
           this.investigateTarget.x = px;
           this.investigateTarget.z = pz;
-          this.chaseMemoryTimer = Math.max(this.chaseMemoryTimer, 1.8);
+          this.chaseMemoryTimer = Math.max(this.chaseMemoryTimer, 1.4);
           this.repathTimer -= dt;
           if (this.repathTimer <= 0 || this.activePath.length === 0) {
             this.repathTimer = 0.28;
@@ -1964,7 +1964,7 @@ export class PlayScene extends Phaser.Scene {
             this.stalkerStuckTimer >= 0.9
           ) {
             this.stalkerState = 'SEARCH';
-            this.stalkerSearchTimer = 4.5;
+            this.stalkerSearchTimer = 3.5;
             this.stalkerStuckTimer = 0;
             this.#populateSearchSweep(
               this.investigateTarget.x,
@@ -2015,7 +2015,7 @@ export class PlayScene extends Phaser.Scene {
       );
       if (distToTarget < 0.55 || this.stalkerInvestigateTimer <= 0) {
         this.stalkerState = 'SEARCH';
-        this.stalkerSearchTimer = 4.5;
+        this.stalkerSearchTimer = 3.5;
         this.#populateSearchSweep(
           this.investigateTarget.x,
           this.investigateTarget.z,
@@ -2060,8 +2060,9 @@ export class PlayScene extends Phaser.Scene {
         this.urgentInvestigate = false;
         this.stalkerSawAlcoveEntry = false;
         this.stalkerState = 'PATROL';
-        this.activePath.length = 0;
+        this.timeSinceCloseEncounter = 0;
         this.searchPointCount = 0;
+        this.#pickNextRoamGoal(px, pz, false, true);
         return false;
       }
 
@@ -2139,17 +2140,22 @@ export class PlayScene extends Phaser.Scene {
     }
   }
 
-  #pickNextRoamGoal(px, pz, forceAhead = false) {
-    if (this.patrolCells.length > 0 && (forceAhead || Math.random() < 0.8)) {
+  #pickNextRoamGoal(px, pz, forceAhead = false, preferAway = false) {
+    if (
+      this.patrolCells.length > 0 &&
+      (forceAhead || preferAway || Math.random() < 0.8)
+    ) {
       const fwdX = -Math.sin(this.yaw);
       const fwdZ = -Math.cos(this.yaw);
+      const minRing = preferAway ? 7.0 : 8.0;
+      const maxRing = preferAway ? 18.0 : 15.0;
       let bestIdx = -1;
       let bestScore = -Infinity;
 
       for (let i = 0; i < this.patrolCells.length; i += 1) {
         const cell = this.patrolCells[i];
         const dPlayer = this.#distanceXZ(px, pz, cell.x, cell.z);
-        if (dPlayer < 8.0 || dPlayer > 15.0) continue;
+        if (dPlayer < minRing || dPlayer > maxRing) continue;
         const dStalker = this.#distanceXZ(
           this.stalkerPos.x,
           this.stalkerPos.z,
@@ -2164,6 +2170,8 @@ export class PlayScene extends Phaser.Scene {
           const aheadDot =
             ((cell.x - px) * fwdX + (cell.z - pz) * fwdZ) / (dPlayer || 1);
           score += aheadDot * 12.0 + Math.max(0, 14.0 - dPlayer) * 0.8;
+        } else if (preferAway) {
+          score += (dPlayer - minRing) * 0.9;
         } else {
           score += Math.max(0, 12.0 - Math.abs(dPlayer - 11.5)) * 0.6;
         }
@@ -2185,14 +2193,29 @@ export class PlayScene extends Phaser.Scene {
     }
 
     if (this.roamNodes.length === 0) return;
-    this.roamIndex = pickRoamTargetIndex(
-      this.roamNodes,
-      this.stalkerPos.x,
-      this.stalkerPos.z,
-      px,
-      pz,
-      this.roamIndex,
-    );
+    if (preferAway) {
+      let bestNodeIdx = 0;
+      let bestDist = -1;
+      for (let i = 0; i < this.roamNodes.length; i += 1) {
+        if (i === this.roamIndex && this.roamNodes.length > 1) continue;
+        const node = this.roamNodes[i];
+        const dPlayer = this.#distanceXZ(px, pz, node.x, node.z);
+        if (dPlayer > bestDist) {
+          bestDist = dPlayer;
+          bestNodeIdx = i;
+        }
+      }
+      this.roamIndex = bestNodeIdx;
+    } else {
+      this.roamIndex = pickRoamTargetIndex(
+        this.roamNodes,
+        this.stalkerPos.x,
+        this.stalkerPos.z,
+        px,
+        pz,
+        this.roamIndex,
+      );
+    }
     const goal = this.roamNodes[this.roamIndex];
     this.patrolTarget.x = goal.x;
     this.patrolTarget.z = goal.z;
@@ -2442,8 +2465,8 @@ export class PlayScene extends Phaser.Scene {
     );
     this.pitch = Phaser.Math.Clamp(
       this.jumpscareStartPitch +
-        (targetPitch - this.jumpscareStartPitch) * whip +
-        shakePitch,
+      (targetPitch - this.jumpscareStartPitch) * whip +
+      shakePitch,
       -MAX_PITCH,
       MAX_PITCH,
     );
@@ -2556,7 +2579,7 @@ export class PlayScene extends Phaser.Scene {
     try {
       const lockPromise = canvas.requestPointerLock?.();
       if (lockPromise && typeof lockPromise.catch === 'function') {
-        lockPromise.catch(() => {});
+        lockPromise.catch(() => { });
       }
     } catch {
       // Ignore transient pointer lock rejections right after ESC
