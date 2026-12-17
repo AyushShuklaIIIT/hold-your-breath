@@ -14,6 +14,9 @@ All third-party textures and audio used in **Hold Your Breath** are CC0 (Public 
 - `metal_groan.mp3` - metal crank groan.flac by kyles -- [https://freesound.org/s/453333/] -- License: Creative Commons 0
 - `pipe_clang.mp3` - Metal pipe on concrete.wav by deleted_user_2104797 -- [https://freesound.org/s/164572/] -- License: Creative Commons 0
 - `whisper.mp3` - whisper.wav by IanStarGem -- [https://freesound.org/s/341841/] -- License: Creative Commons 0
+- `jumpscare.mp3` - Jumpscare 1 by zombyKlr -- [https://freesound.org/s/712416/] -- License: Creative Commons 0
+- `zombie_eating_flesh.mp3` - ZombieEatingFlesh.wav by Sclolex -- [https://freesound.org/s/236331/] -- License: Creative Commons 0
+- `bone_cracking.mp3` - Bone cracking(sound effect).wav by renspiep -- [https://freesound.org/s/414505/] -- License: Creative Commons 0
 
 ## Technology & SDKs
 - **Presage SmartSpectra SDK** - Real-time contactless biometric sensing (breathing, blinking, pulse, talking)
