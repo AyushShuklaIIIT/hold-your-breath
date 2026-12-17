@@ -23,6 +23,7 @@ import {
   findSpawnPoint,
   hasLineOfSight,
   isAlcoveWorldPosition,
+  isSolidCell,
   pickRoamTargetIndex,
   resolveCircleGridCollision,
   worldToCol,
@@ -41,7 +42,7 @@ const OXYGEN_RECOVER_PER_SEC = 22.0;
 const FORCED_GASP_DURATION = 0.9;
 const BLINK_BLACKOUT_DURATION = 0.18;
 const STARTUP_GRACE_SECONDS = 3.0;
-const BREAKER_HOLD_SECONDS = 2.0;
+const BREAKER_HOLD_SECONDS = 5.0;
 const BREAKER_INTERACT_RANGE = 2.4;
 const EXIT_REACH_RANGE = 2.0;
 const CAMERA_PUNCH_DURATION = 0.12;
@@ -63,9 +64,17 @@ const BREATH_SPAM_THRESHOLD = 2; // > 2 toggles inside 1.5s triggers ragged brea
 
 const STALKER_PATROL_SPEED = 1.7;
 const STALKER_STALK_SPEED = 0.8;
+const STALKER_SEARCH_SPEED = 1.55;
 const STALKER_INVESTIGATE_SPEED = 2.45;
+const STALKER_URGENT_SPEED = 2.95;
 const STALKER_CHASE_SPEED = 3.2;
 const STALKER_CAUGHT_DISTANCE = 1.05;
+const SEARCH_OFFSETS = [
+  [2.0, 0],
+  [-2.0, 0],
+  [0, 2.0],
+  [0, -2.0],
+];
 
 /**
  * First-person PS1 stealth-horror scene built with Phaser 4.3 World3D,
@@ -130,8 +139,20 @@ export class PlayScene extends Phaser.Scene {
     this.jumpscareStartYaw = 0;
     this.jumpscareStartPitch = 0;
     this.jumpscareStalkerYaw = 0;
+    this.urgentInvestigate = false;
+    this.breakerPingTimer = 0;
+    this.wasRepairingBreaker = false;
+    this.chaseMemoryTimer = 0;
+    this.chaseHadLOS = false;
+    this.stalkerStuckTimer = 0;
+    this.timeSinceCloseEncounter = 0;
+    this.hearingRepathTimer = 0;
+    this.hasPatrolTarget = false;
+    this.searchPointCount = 0;
+    this.searchPointIndex = 0;
 
     this.roamNodes = [];
+    this.patrolCells = [];
     this.roamIndex = -1;
     this.activePath = createPathBuffer();
     this.pathCursor = 0;
@@ -141,7 +162,6 @@ export class PlayScene extends Phaser.Scene {
     this.breakers = [];
     this.breakersDone = 0;
     this.activeBreakerIndex = -1;
-    this.breakerHoldTimer = 0;
     this.breakerSparks = null;
     this.corridorFixtures = [];
     this.exitDoor = null;
@@ -159,6 +179,13 @@ export class PlayScene extends Phaser.Scene {
     this.stalkerSpawn = { x: 0, z: 0 };
     this.tempPos = { x: 0, z: 0 };
     this.investigateTarget = { x: 0, z: 0 };
+    this.lastKnownPlayerPos = { x: 0, z: 0 };
+    this.patrolTarget = { x: 0, z: 0 };
+    this.playerVel = { x: 0, z: 0 };
+    this.searchPoints = [
+      { x: 0, z: 0 },
+      { x: 0, z: 0 },
+    ];
     this.forwardVec = { x: 0, y: 0, z: -1 };
     this.audioInput = {
       mode: 'mock',
@@ -193,33 +220,13 @@ export class PlayScene extends Phaser.Scene {
     this.breathToggleTimes.fill(-9999);
     this.breathToggleHead = 0;
     this.breathToggleCount = 0;
-    this.stalkerState = 'PATROL';
-    this.stalkerInvestigateTimer = 0;
-    this.stalkerSearchTimer = 0;
-    this.stalkerLoseSightTimer = 0;
-    this.stalkerSawAlcoveEntry = false;
-    this.wasHiding = false;
-    this.stalkerAnimPhase = 0;
-    this.stalkerTargetYaw = 0;
-    this.stalkerStalkTimer = 0;
-    this.stalkerStalkCooldown = 4.0;
-    this.stalkerJunctionPauseTimer = 0;
-    this.stalkerJunctionPauseCooldown = 3.0;
-    this.stalkerStareElapsed = 0;
-    this.stalkerBlinkEvent = false;
-    this.jumpscareTimer = 0;
-    this.jumpscareStartYaw = 0;
-    this.jumpscareStartPitch = 0;
-    this.jumpscareStalkerYaw = 0;
-    this.roamIndex = -1;
-    this.activePath.length = 0;
-    this.pathCursor = 0;
-    this.repathTimer = 0;
+    this.#resetStalkerAIState(0, 0);
     this.lastRetryTime = -1000;
     this.breakers = [];
+    this.patrolCells = [];
     this.breakersDone = 0;
     this.activeBreakerIndex = -1;
-    this.breakerHoldTimer = 0;
+    this.wasRepairingBreaker = false;
     this.breakerSparks = null;
     this.corridorFixtures = [];
     this.exitDoor = null;
@@ -519,11 +526,12 @@ export class PlayScene extends Phaser.Scene {
     this.breathToggleCount = 0;
 
     this.activeBreakerIndex = -1;
-    this.breakerHoldTimer = 0;
+    this.wasRepairingBreaker = false;
     this.breakersDone = 0;
     for (let i = 0; i < this.breakers.length; i += 1) {
       const b = this.breakers[i];
       b.activated = false;
+      b.progress = 0;
       b.flashTimer = 0;
       b.indicator.setTint(0xef4444);
       b.light.setColor(0xef4444).setIntensity(1.4);
@@ -537,29 +545,7 @@ export class PlayScene extends Phaser.Scene {
       this.exitDoor.light.setColor(0xef4444).setRadius(6.5).setIntensity(1.6);
     }
 
-    this.stalkerPos.x = this.stalkerSpawn.x;
-    this.stalkerPos.z = this.stalkerSpawn.z;
-    this.stalkerState = 'PATROL';
-    this.stalkerInvestigateTimer = 0;
-    this.stalkerSearchTimer = 0;
-    this.stalkerLoseSightTimer = 0;
-    this.stalkerSawAlcoveEntry = false;
-    this.wasHiding = false;
-    this.stalkerAnimPhase = 0;
-    this.stalkerTargetYaw = 0;
-    this.stalkerStalkTimer = 0;
-    this.stalkerStalkCooldown = 4.0;
-    this.stalkerJunctionPauseTimer = 0;
-    this.stalkerJunctionPauseCooldown = 3.0;
-    this.stalkerStareElapsed = 0;
-    this.stalkerBlinkEvent = false;
-    this.jumpscareTimer = 0;
-    this.investigateTarget.x = this.stalkerSpawn.x;
-    this.investigateTarget.z = this.stalkerSpawn.z;
-    this.roamIndex = -1;
-    this.activePath.length = 0;
-    this.pathCursor = 0;
-    this.repathTimer = 0;
+    this.#resetStalkerAIState(this.stalkerSpawn.x, this.stalkerSpawn.z);
 
     this.world.camera.rotationZ = 0;
     this.world.camera.setPosition(
@@ -801,6 +787,7 @@ export class PlayScene extends Phaser.Scene {
 
       this.breakers.push({
         id: cfg.id,
+        label: `BREAKER ${cfg.id}`,
         x: cfg.x,
         z: cfg.z,
         mountX: indX,
@@ -808,6 +795,7 @@ export class PlayScene extends Phaser.Scene {
         col: cfg.col,
         row: cfg.row,
         activated: false,
+        progress: 0,
         flashTimer: 0,
         indicator,
         light,
@@ -911,16 +899,36 @@ export class PlayScene extends Phaser.Scene {
       0.7,
     );
 
-    // Articulated PS1 Stalker rig + dynamic roam nodes.
-    const stalkerSpawn = findSpawnPoint('S');
-    this.stalkerSpawn.x = stalkerSpawn.x;
-    this.stalkerSpawn.z = stalkerSpawn.z;
-    this.stalkerPos.x = stalkerSpawn.x;
-    this.stalkerPos.z = stalkerSpawn.z;
+    // Articulated PS1 Stalker rig + central out-of-LOS start + tethered patrol pool.
+    const centralX = cellToWorldX(8);
+    const centralZ = cellToWorldZ(9);
+    const fallbackSpawn = findSpawnPoint('S');
+    const useCentral =
+      !isSolidCell(8, 9) &&
+      !hasLineOfSight(playerSpawn.x, playerSpawn.z, centralX, centralZ);
+    const stalkerSpawnX = useCentral ? centralX : fallbackSpawn.x;
+    const stalkerSpawnZ = useCentral ? centralZ : fallbackSpawn.z;
+
+    this.stalkerSpawn.x = stalkerSpawnX;
+    this.stalkerSpawn.z = stalkerSpawnZ;
+    this.stalkerPos.x = stalkerSpawnX;
+    this.stalkerPos.z = stalkerSpawnZ;
     this.roamNodes = createRoamNodes();
     this.roamIndex = -1;
 
-    this.stalkerRig = new StalkerRig(world, stalkerSpawn.x, stalkerSpawn.z);
+    this.patrolCells = [];
+    for (let row = 0; row < GRID_ROWS; row += 1) {
+      for (let col = 0; col < GRID_COLS; col += 1) {
+        if (!isSolidCell(col, row) && FACILITY_GRID[row][col] !== 'A') {
+          this.patrolCells.push({
+            x: cellToWorldX(col),
+            z: cellToWorldZ(row),
+          });
+        }
+      }
+    }
+
+    this.stalkerRig = new StalkerRig(world, stalkerSpawnX, stalkerSpawnZ);
     this.stalkerRig.setYawImmediate(0);
     this.stalkerRig.updatePose('PATROL', 0, 0.016, 0, 0, false);
 
@@ -1157,6 +1165,8 @@ export class PlayScene extends Phaser.Scene {
       (this.keys.D.isDown ? 1 : 0) - (this.keys.A.isDown ? 1 : 0);
 
     if (forwardInput === 0 && rightInput === 0) {
+      this.playerVel.x = 0;
+      this.playerVel.z = 0;
       this.world.camera.y = Phaser.Math.Linear(
         this.world.camera.y,
         EYE_HEIGHT,
@@ -1165,6 +1175,8 @@ export class PlayScene extends Phaser.Scene {
       return;
     }
 
+    const prevX = this.world.camera.x;
+    const prevZ = this.world.camera.z;
     const norm = forwardInput !== 0 && rightInput !== 0 ? Math.SQRT1_2 : 1;
     const step = PLAYER_SPEED * dt * norm;
 
@@ -1191,6 +1203,14 @@ export class PlayScene extends Phaser.Scene {
       this.tempPos,
     );
     this.world.camera.z = this.tempPos.z;
+
+    if (dt > 0.0001) {
+      this.playerVel.x = (this.world.camera.x - prevX) / dt;
+      this.playerVel.z = (this.world.camera.z - prevZ) / dt;
+    } else {
+      this.playerVel.x = 0;
+      this.playerVel.z = 0;
+    }
 
     this.walkPhase += dt * 10.5;
     const silentHold =
@@ -1417,6 +1437,12 @@ export class PlayScene extends Phaser.Scene {
           this.stalkerPos.z = this.tempPos.z;
         }
         this.pathCursor = 0;
+        if (this.urgentInvestigate && this.stalkerState === 'INVESTIGATE') {
+          this.#computePathTo(
+            this.investigateTarget.x,
+            this.investigateTarget.z,
+          );
+        }
       }
     }
   }
@@ -1447,27 +1473,45 @@ export class PlayScene extends Phaser.Scene {
 
     if (nearIdx === -1) {
       this.activeBreakerIndex = -1;
-      this.breakerHoldTimer = 0;
+      this.breakerPingTimer = 0;
+      this.wasRepairingBreaker = false;
       gameState.interactPrompt = '';
       gameState.interactProgress = 0;
     } else {
+      const b = this.breakers[nearIdx];
       if (this.activeBreakerIndex !== nearIdx) {
         this.activeBreakerIndex = nearIdx;
-        this.breakerHoldTimer = 0;
+        this.breakerPingTimer = 0;
+        this.wasRepairingBreaker = false;
       }
       gameState.interactPrompt = 'Hold E to Restore Power';
       if (this.keys.E.isDown) {
-        this.breakerHoldTimer += dt;
+        if (!this.wasRepairingBreaker) {
+          this.wasRepairingBreaker = true;
+          this.breakerPingTimer = 0;
+          this.#alertStalkerToBreaker(b, false);
+        } else {
+          this.breakerPingTimer += dt;
+          if (this.breakerPingTimer >= 0.8) {
+            this.breakerPingTimer = 0;
+            this.#alertStalkerToBreaker(b, false);
+          }
+        }
+        b.progress = Math.min(BREAKER_HOLD_SECONDS, b.progress + dt);
         gameState.interactProgress = Math.min(
           1,
-          this.breakerHoldTimer / BREAKER_HOLD_SECONDS,
+          b.progress / BREAKER_HOLD_SECONDS,
         );
-        if (this.breakerHoldTimer >= BREAKER_HOLD_SECONDS) {
+        if (b.progress >= BREAKER_HOLD_SECONDS) {
           this.#activateBreaker(nearIdx);
         }
       } else {
-        this.breakerHoldTimer = 0;
-        gameState.interactProgress = 0;
+        this.wasRepairingBreaker = false;
+        this.breakerPingTimer = 0;
+        gameState.interactProgress = Math.min(
+          1,
+          b.progress / BREAKER_HOLD_SECONDS,
+        );
       }
     }
 
@@ -1495,6 +1539,7 @@ export class PlayScene extends Phaser.Scene {
     if (!b || b.activated) return;
 
     b.activated = true;
+    b.progress = BREAKER_HOLD_SECONDS;
     b.flashTimer = 0.35;
     b.indicator.setTint(0x22c55e);
     b.light.setColor(0x22c55e).setIntensity(4.2);
@@ -1502,7 +1547,7 @@ export class PlayScene extends Phaser.Scene {
 
     this.breakersDone += 1;
     this.activeBreakerIndex = -1;
-    this.breakerHoldTimer = 0;
+    this.wasRepairingBreaker = false;
     gameState.breakersDone = this.breakersDone;
     gameState.interactPrompt = '';
     gameState.interactProgress = 0;
@@ -1517,17 +1562,91 @@ export class PlayScene extends Phaser.Scene {
       this.powerNoticeTimer = POWER_NOTICE_DURATION;
       gameState.powerNotice = 'POWER RESTORED: REACH SECTOR EXIT';
       this.horrorAudio.playPowerSurgeHum();
+      this.breakerPingTimer = 0;
+      this.#triggerExitIntercept(b);
+      return;
     }
 
-    // Loud breaker clank draws Stalker to investigate that wing.
-    this.heardAlertTimer = 2.4;
-    this.investigateTarget.x = b.x;
-    this.investigateTarget.z = b.z;
-    this.stalkerInvestigateTimer = 7.0;
-    if (this.stalkerState !== 'CHASE') {
-      this.stalkerState = 'INVESTIGATE';
+    // Loud breaker clank draws Stalker urgently to investigate that wing.
+    this.breakerPingTimer = 0;
+    this.#alertStalkerToBreaker(b, true);
+  }
+
+  #triggerExitIntercept(breaker) {
+    if (!this.exitDoor || !breaker) {
+      this.#alertStalkerToBreaker(breaker, true);
+      return;
     }
-    this.#computePathTo(b.x, b.z);
+
+    const exitX = this.exitDoor.x;
+    const exitZ = this.exitDoor.z;
+    const distToExit = this.#distanceXZ(breaker.x, breaker.z, exitX, exitZ);
+    let targetX = breaker.x;
+    let targetZ = breaker.z;
+
+    if (distToExit > 10.0 && this.patrolCells.length > 0) {
+      const midX = (breaker.x + exitX) * 0.5;
+      const midZ = (breaker.z + exitZ) * 0.5;
+      let bestScore = Infinity;
+      for (let i = 0; i < this.patrolCells.length; i += 1) {
+        const cell = this.patrolCells[i];
+        const dExit = this.#distanceXZ(cell.x, cell.z, exitX, exitZ);
+        if (dExit < 4.0 || dExit > 14.0) continue;
+        const dMid = this.#distanceXZ(cell.x, cell.z, midX, midZ);
+        if (dMid < bestScore) {
+          bestScore = dMid;
+          targetX = cell.x;
+          targetZ = cell.z;
+        }
+      }
+    }
+
+    this.#alertStalkerToPosition(targetX, targetZ, true, 9.0);
+  }
+
+  #alertStalkerToBreaker(breaker, isActivation) {
+    if (!breaker) {
+      return;
+    }
+    this.#alertStalkerToPosition(
+      breaker.x,
+      breaker.z,
+      isActivation,
+      isActivation ? 7.5 : 6.0,
+    );
+  }
+
+  #alertStalkerToPosition(targetX, targetZ, isActivation, investigateSec) {
+    if (this.graceTimer > 0) {
+      this.graceTimer = 0;
+    }
+
+    this.heardAlertTimer = Math.max(
+      this.heardAlertTimer,
+      isActivation ? 2.6 : 1.6,
+    );
+    if (this.stalkerState === 'CHASE') {
+      return;
+    }
+
+    const sameUrgentTarget =
+      !isActivation &&
+      this.urgentInvestigate &&
+      this.stalkerState === 'INVESTIGATE' &&
+      Math.abs(this.investigateTarget.x - targetX) < 0.05 &&
+      Math.abs(this.investigateTarget.z - targetZ) < 0.05 &&
+      this.pathCursor < this.activePath.length;
+
+    this.urgentInvestigate = true;
+    this.investigateTarget.x = targetX;
+    this.investigateTarget.z = targetZ;
+    this.stalkerInvestigateTimer = investigateSec;
+    this.stalkerJunctionPauseTimer = 0;
+    this.stalkerState = 'INVESTIGATE';
+
+    if (!sameUrgentTarget) {
+      this.#computePathTo(targetX, targetZ);
+    }
   }
 
   #updateCompassTelemetry() {
@@ -1547,7 +1666,7 @@ export class PlayScene extends Phaser.Scene {
           minDist = d;
           targetX = b.x;
           targetZ = b.z;
-          label = `BREAKER ${b.id}`;
+          label = b.label;
         }
       }
     }
@@ -1589,6 +1708,15 @@ export class PlayScene extends Phaser.Scene {
         this.stalkerJunctionPauseTimer - dt,
       );
     }
+    if (this.hearingRepathTimer > 0) {
+      this.hearingRepathTimer = Math.max(0, this.hearingRepathTimer - dt);
+    }
+
+    const speedMult = 1 + this.breakersDone * 0.07;
+    const chaseSpeed = Math.min(
+      PLAYER_SPEED * 0.94,
+      STALKER_CHASE_SPEED * (1 + this.breakersDone * 0.02),
+    );
 
     const silentBreath =
       bioState.isHoldingBreath &&
@@ -1611,7 +1739,13 @@ export class PlayScene extends Phaser.Scene {
 
     if (this.graceTimer > 0) {
       this.stalkerState = 'PATROL';
-      return this.#updateRoamPatrol(dt, px, pz, dist);
+      return this.#updateRoamPatrol(dt, px, pz, dist, speedMult);
+    }
+
+    if (dist < 9.0) {
+      this.timeSinceCloseEncounter = 0;
+    } else {
+      this.timeSinceCloseEncounter += dt;
     }
 
     const loudGasp =
@@ -1629,6 +1763,10 @@ export class PlayScene extends Phaser.Scene {
       this.keys.D.isDown ||
       this.keys.UP.isDown ||
       this.keys.DOWN.isDown;
+
+    const hidingSilent = hiding && silentBreath && !loudTalk && !flinch;
+    const closeSoundHeard =
+      dist <= 7.5 && !hidingSilent && (!silentBreath || loudTalk || flinch);
 
     // Hearing detection: silentBreath silences normal breathing & steps, not talking, flinches, or gasps.
     const noisyBreath = !silentBreath && loudGasp;
@@ -1648,31 +1786,46 @@ export class PlayScene extends Phaser.Scene {
             this.horrorAudio.playBoneCrack(Math.max(0.25, 1 - dist / 16));
           }
           this.stalkerState = 'CHASE';
-          this.stalkerLoseSightTimer = 2.6;
+          this.urgentInvestigate = false;
+          this.lastKnownPlayerPos.x = px;
+          this.lastKnownPlayerPos.z = pz;
+          this.chaseMemoryTimer = 3.8;
+          this.chaseHadLOS = true;
+          this.stalkerStuckTimer = 0;
         } else if (this.stalkerState !== 'CHASE') {
           this.stalkerState = 'INVESTIGATE';
         }
         this.#computePathTo(px, pz);
       }
-    } else if (!silentBreath && movingNow && !hiding && dist <= 5.5) {
-      if (
-        this.stalkerState === 'PATROL' ||
-        this.stalkerState === 'SEARCH' ||
-        this.stalkerState === 'STALK'
-      ) {
-        this.heardAlertTimer = 1.4;
-        this.stalkerState = 'INVESTIGATE';
-        this.stalkerJunctionPauseTimer = 0;
-        this.investigateTarget.x = px;
-        this.investigateTarget.z = pz;
-        this.stalkerInvestigateTimer = 4.5;
-        this.#computePathTo(px, pz);
+    } else if (!silentBreath) {
+      const breathRange = movingNow && !hiding ? 13.0 : hiding ? 7.5 : 9.0;
+      if (dist <= breathRange) {
+        if (hiding) {
+          this.stalkerSawAlcoveEntry = true;
+        }
+        if (
+          this.stalkerState === 'PATROL' ||
+          this.stalkerState === 'STALK' ||
+          (this.stalkerState === 'INVESTIGATE' &&
+            !this.urgentInvestigate &&
+            this.hearingRepathTimer <= 0)
+        ) {
+          this.heardAlertTimer = 1.4;
+          this.stalkerState = 'INVESTIGATE';
+          this.stalkerJunctionPauseTimer = 0;
+          this.investigateTarget.x = px;
+          this.investigateTarget.z = pz;
+          this.stalkerInvestigateTimer = 4.8;
+          this.hearingRepathTimer = 0.5;
+          this.#computePathTo(px, pz);
+        }
       }
     }
 
     // Visual sight check: separated from hearing, plus mid-range STALK corner-peek trigger.
     const hasLOS = dist <= 13.5 && hasLineOfSight(sx, sz, px, pz);
     if (
+      !this.urgentInvestigate &&
       (this.stalkerState === 'PATROL' || this.stalkerState === 'INVESTIGATE') &&
       this.stalkerStalkCooldown <= 0 &&
       !(hiding && silentBreath) &&
@@ -1707,9 +1860,14 @@ export class PlayScene extends Phaser.Scene {
         (blinkedThisStep || this.stalkerStareElapsed >= 1.25 || dist <= 4.8)
       ) {
         this.stalkerState = 'CHASE';
+        this.urgentInvestigate = false;
+        this.lastKnownPlayerPos.x = px;
+        this.lastKnownPlayerPos.z = pz;
         this.investigateTarget.x = px;
         this.investigateTarget.z = pz;
-        this.stalkerLoseSightTimer = 2.4;
+        this.chaseMemoryTimer = 3.8;
+        this.chaseHadLOS = true;
+        this.stalkerStuckTimer = 0;
         this.horrorAudio.playBoneCrack(Math.max(0.35, 1 - dist / 16));
         this.#computePathTo(px, pz);
       } else if (this.stalkerStalkTimer <= 0) {
@@ -1730,7 +1888,7 @@ export class PlayScene extends Phaser.Scene {
     }
 
     let canSeePlayer = false;
-    if (hiding && silentBreath && !loudTalk && !flinch) {
+    if (hidingSilent) {
       // Alcove safety: undetectable to passing Stalker unless watched entering during CHASE.
       canSeePlayer =
         this.stalkerState === 'CHASE' &&
@@ -1746,14 +1904,20 @@ export class PlayScene extends Phaser.Scene {
     }
 
     if (canSeePlayer) {
+      this.timeSinceCloseEncounter = 0;
       if (this.stalkerState !== 'CHASE') {
         this.horrorAudio.playBoneCrack(Math.max(0.35, 1 - dist / 16));
+        this.stalkerStuckTimer = 0;
       }
       this.stalkerState = 'CHASE';
+      this.urgentInvestigate = false;
       this.stalkerJunctionPauseTimer = 0;
+      this.lastKnownPlayerPos.x = px;
+      this.lastKnownPlayerPos.z = pz;
       this.investigateTarget.x = px;
       this.investigateTarget.z = pz;
-      this.stalkerLoseSightTimer = 2.2;
+      this.chaseMemoryTimer = 3.8;
+      this.chaseHadLOS = true;
       if (hiding) {
         this.stalkerSawAlcoveEntry = true;
       }
@@ -1766,30 +1930,80 @@ export class PlayScene extends Phaser.Scene {
 
     if (this.stalkerState === 'CHASE') {
       if (!canSeePlayer) {
-        this.stalkerLoseSightTimer -= dt;
-        if (this.stalkerLoseSightTimer <= 0) {
-          // Transition cleanly to INVESTIGATE toward last known position (never freeze in place).
-          this.stalkerState = 'INVESTIGATE';
-          this.stalkerInvestigateTimer = 5.0;
-          this.#computePathTo(
+        if (closeSoundHeard) {
+          this.chaseHadLOS = false;
+          this.lastKnownPlayerPos.x = px;
+          this.lastKnownPlayerPos.z = pz;
+          this.investigateTarget.x = px;
+          this.investigateTarget.z = pz;
+          this.chaseMemoryTimer = Math.max(this.chaseMemoryTimer, 1.8);
+          this.repathTimer -= dt;
+          if (this.repathTimer <= 0 || this.activePath.length === 0) {
+            this.repathTimer = 0.28;
+            this.#computePathTo(px, pz);
+          }
+        } else {
+          if (this.chaseHadLOS) {
+            this.chaseHadLOS = false;
+            this.#extrapolateCornerTarget();
+            this.#computePathTo(
+              this.investigateTarget.x,
+              this.investigateTarget.z,
+            );
+          }
+          this.chaseMemoryTimer -= dt;
+          const distToCorner = this.#distanceXZ(
+            sx,
+            sz,
             this.investigateTarget.x,
             this.investigateTarget.z,
           );
+          if (
+            distToCorner < 0.55 ||
+            this.chaseMemoryTimer <= 0 ||
+            this.stalkerStuckTimer >= 0.9
+          ) {
+            this.stalkerState = 'SEARCH';
+            this.stalkerSearchTimer = 4.5;
+            this.stalkerStuckTimer = 0;
+            this.#populateSearchSweep(
+              this.investigateTarget.x,
+              this.investigateTarget.z,
+            );
+            if (dist <= 14) {
+              this.horrorAudio.playLurkFlesh(Math.max(0.15, 1 - dist / 16));
+            }
+            return false;
+          }
         }
       }
-      if (this.stalkerState === 'CHASE') {
-        return this.#followActivePath(
-          this.investigateTarget.x,
-          this.investigateTarget.z,
-          STALKER_CHASE_SPEED,
-          dt,
-          dist,
-        );
+
+      const moved = this.#followActivePath(
+        this.investigateTarget.x,
+        this.investigateTarget.z,
+        chaseSpeed,
+        dt,
+        dist,
+      );
+      const stepMoved = this.#distanceXZ(
+        sx,
+        sz,
+        this.stalkerPos.x,
+        this.stalkerPos.z,
+      );
+      if (stepMoved < 0.08 * dt) {
+        this.stalkerStuckTimer += dt;
+      } else {
+        this.stalkerStuckTimer = 0;
       }
+      return moved;
     }
 
+    this.stalkerStuckTimer = 0;
+    this.chaseHadLOS = false;
+
     if (this.stalkerState === 'INVESTIGATE') {
-      if (this.stalkerJunctionPauseTimer > 0) {
+      if (!this.urgentInvestigate && this.stalkerJunctionPauseTimer > 0) {
         return false;
       }
       this.stalkerInvestigateTimer -= dt;
@@ -1801,7 +2015,11 @@ export class PlayScene extends Phaser.Scene {
       );
       if (distToTarget < 0.55 || this.stalkerInvestigateTimer <= 0) {
         this.stalkerState = 'SEARCH';
-        this.stalkerSearchTimer = 2.8;
+        this.stalkerSearchTimer = 4.5;
+        this.#populateSearchSweep(
+          this.investigateTarget.x,
+          this.investigateTarget.z,
+        );
         if (dist <= 14) {
           this.horrorAudio.playLurkFlesh(Math.max(0.15, 1 - dist / 16));
         }
@@ -1810,7 +2028,12 @@ export class PlayScene extends Phaser.Scene {
       return this.#followActivePath(
         this.investigateTarget.x,
         this.investigateTarget.z,
-        STALKER_INVESTIGATE_SPEED,
+        Math.min(
+          chaseSpeed * 0.96,
+          (this.urgentInvestigate
+            ? STALKER_URGENT_SPEED
+            : STALKER_INVESTIGATE_SPEED) * speedMult,
+        ),
         dt,
         dist,
       );
@@ -1818,54 +2041,193 @@ export class PlayScene extends Phaser.Scene {
 
     if (this.stalkerState === 'SEARCH') {
       this.stalkerSearchTimer -= dt;
+      if (closeSoundHeard) {
+        this.stalkerState = 'CHASE';
+        this.urgentInvestigate = false;
+        this.chaseHadLOS = false;
+        this.chaseMemoryTimer = 2.4;
+        this.stalkerStuckTimer = 0;
+        this.lastKnownPlayerPos.x = px;
+        this.lastKnownPlayerPos.z = pz;
+        this.investigateTarget.x = px;
+        this.investigateTarget.z = pz;
+        this.horrorAudio.playBoneCrack(Math.max(0.3, 1 - dist / 16));
+        this.#computePathTo(px, pz);
+        return this.#followActivePath(px, pz, chaseSpeed, dt, dist);
+      }
+
       if (this.stalkerSearchTimer <= 0) {
+        this.urgentInvestigate = false;
         this.stalkerSawAlcoveEntry = false;
         this.stalkerState = 'PATROL';
         this.activePath.length = 0;
+        this.searchPointCount = 0;
+        return false;
+      }
+
+      if (this.searchPointIndex < this.searchPointCount) {
+        const target = this.searchPoints[this.searchPointIndex];
+        const dSearch = this.#distanceXZ(sx, sz, target.x, target.z);
+        if (dSearch < 0.45) {
+          this.searchPointIndex += 1;
+          if (this.searchPointIndex < this.searchPointCount) {
+            const nextTarget = this.searchPoints[this.searchPointIndex];
+            this.#computePathTo(nextTarget.x, nextTarget.z);
+          } else {
+            this.activePath.length = 0;
+          }
+          return false;
+        }
+        return this.#followActivePath(
+          target.x,
+          target.z,
+          STALKER_SEARCH_SPEED * speedMult,
+          dt,
+          dist,
+        );
       }
       return false;
     }
 
-    return this.#updateRoamPatrol(dt, px, pz, dist);
+    return this.#updateRoamPatrol(dt, px, pz, dist, speedMult);
   }
 
-  #updateRoamPatrol(dt, px, pz, playerDist) {
+  #extrapolateCornerTarget() {
+    const baseX = this.lastKnownPlayerPos.x;
+    const baseZ = this.lastKnownPlayerPos.z;
+    const vLen = Math.hypot(this.playerVel.x, this.playerVel.z);
+    if (vLen > 0.25) {
+      const predX = baseX + (this.playerVel.x / vLen) * 1.2;
+      const predZ = baseZ + (this.playerVel.z / vLen) * 1.2;
+      if (!isSolidCell(worldToCol(predX), worldToRow(predZ))) {
+        resolveCircleGridCollision(predX, predZ, 0.42, this.tempPos);
+        this.investigateTarget.x = this.tempPos.x;
+        this.investigateTarget.z = this.tempPos.z;
+        return;
+      }
+    }
+    this.investigateTarget.x = baseX;
+    this.investigateTarget.z = baseZ;
+  }
+
+  #populateSearchSweep(centerX, centerZ) {
+    this.searchPointCount = 0;
+    this.searchPointIndex = 0;
+    for (
+      let i = 0;
+      i < SEARCH_OFFSETS.length && this.searchPointCount < 2;
+      i += 1
+    ) {
+      const candX = centerX + SEARCH_OFFSETS[i][0];
+      const candZ = centerZ + SEARCH_OFFSETS[i][1];
+      if (
+        !isSolidCell(worldToCol(candX), worldToRow(candZ)) &&
+        hasLineOfSight(centerX, centerZ, candX, candZ)
+      ) {
+        resolveCircleGridCollision(candX, candZ, 0.42, this.tempPos);
+        const slot = this.searchPoints[this.searchPointCount];
+        slot.x = this.tempPos.x;
+        slot.z = this.tempPos.z;
+        this.searchPointCount += 1;
+      }
+    }
+    if (this.searchPointCount > 0) {
+      const first = this.searchPoints[0];
+      this.#computePathTo(first.x, first.z);
+    } else {
+      this.activePath.length = 0;
+    }
+  }
+
+  #pickNextRoamGoal(px, pz, forceAhead = false) {
+    if (this.patrolCells.length > 0 && (forceAhead || Math.random() < 0.8)) {
+      const fwdX = -Math.sin(this.yaw);
+      const fwdZ = -Math.cos(this.yaw);
+      let bestIdx = -1;
+      let bestScore = -Infinity;
+
+      for (let i = 0; i < this.patrolCells.length; i += 1) {
+        const cell = this.patrolCells[i];
+        const dPlayer = this.#distanceXZ(px, pz, cell.x, cell.z);
+        if (dPlayer < 8.0 || dPlayer > 15.0) continue;
+        const dStalker = this.#distanceXZ(
+          this.stalkerPos.x,
+          this.stalkerPos.z,
+          cell.x,
+          cell.z,
+        );
+        if (dStalker < 4.0) continue;
+        if (hasLineOfSight(px, pz, cell.x, cell.z)) continue;
+
+        let score = Math.random() * 5.0;
+        if (forceAhead) {
+          const aheadDot =
+            ((cell.x - px) * fwdX + (cell.z - pz) * fwdZ) / (dPlayer || 1);
+          score += aheadDot * 12.0 + Math.max(0, 14.0 - dPlayer) * 0.8;
+        } else {
+          score += Math.max(0, 12.0 - Math.abs(dPlayer - 11.5)) * 0.6;
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+
+      if (bestIdx !== -1) {
+        const chosen = this.patrolCells[bestIdx];
+        this.patrolTarget.x = chosen.x;
+        this.patrolTarget.z = chosen.z;
+        this.hasPatrolTarget = true;
+        this.#computePathTo(this.patrolTarget.x, this.patrolTarget.z);
+        return;
+      }
+    }
+
+    if (this.roamNodes.length === 0) return;
+    this.roamIndex = pickRoamTargetIndex(
+      this.roamNodes,
+      this.stalkerPos.x,
+      this.stalkerPos.z,
+      px,
+      pz,
+      this.roamIndex,
+    );
+    const goal = this.roamNodes[this.roamIndex];
+    this.patrolTarget.x = goal.x;
+    this.patrolTarget.z = goal.z;
+    this.hasPatrolTarget = true;
+    this.#computePathTo(goal.x, goal.z);
+  }
+
+  #updateRoamPatrol(dt, px, pz, playerDist, speedMult = 1.0) {
     if (this.roamNodes.length === 0) return false;
     if (this.stalkerJunctionPauseTimer > 0) return false;
 
-    const pickNextGoal = () => {
-      this.roamIndex = pickRoamTargetIndex(
-        this.roamNodes,
-        this.stalkerPos.x,
-        this.stalkerPos.z,
-        px,
-        pz,
-        this.roamIndex,
-      );
-      const goal = this.roamNodes[this.roamIndex];
-      this.#computePathTo(goal.x, goal.z);
-    };
-
-    if (this.roamIndex === -1 || this.pathCursor >= this.activePath.length) {
-      pickNextGoal();
+    if (this.graceTimer <= 0 && this.timeSinceCloseEncounter >= 16.0) {
+      this.timeSinceCloseEncounter = 0;
+      this.#pickNextRoamGoal(px, pz, true);
+    } else if (
+      !this.hasPatrolTarget ||
+      this.pathCursor >= this.activePath.length
+    ) {
+      this.#pickNextRoamGoal(px, pz, false);
     }
 
-    let target = this.roamNodes[this.roamIndex];
     const distToGoal = this.#distanceXZ(
       this.stalkerPos.x,
       this.stalkerPos.z,
-      target.x,
-      target.z,
+      this.patrolTarget.x,
+      this.patrolTarget.z,
     );
     if (distToGoal < 0.6) {
-      pickNextGoal();
-      target = this.roamNodes[this.roamIndex];
+      this.#pickNextRoamGoal(px, pz, false);
     }
 
     return this.#followActivePath(
-      target.x,
-      target.z,
-      STALKER_PATROL_SPEED,
+      this.patrolTarget.x,
+      this.patrolTarget.z,
+      STALKER_PATROL_SPEED * speedMult,
       dt,
       playerDist,
     );
@@ -1898,6 +2260,7 @@ export class PlayScene extends Phaser.Scene {
         this.pathCursor += 1;
         // Brief unpredictable junction pause before surging down next corridor.
         if (
+          !this.urgentInvestigate &&
           this.stalkerState !== 'CHASE' &&
           this.stalkerState !== 'STALK' &&
           this.stalkerJunctionPauseCooldown <= 0 &&
@@ -2321,10 +2684,62 @@ export class PlayScene extends Phaser.Scene {
     this.blinkOverlay = null;
     this.caughtFlashOverlay = null;
     this.keys = null;
+    this.#resetStalkerAIState(0, 0);
+    this.wasRepairingBreaker = false;
     this.roamNodes = [];
+    this.patrolCells = [];
     this.breakers = [];
     this.corridorFixtures = [];
     this.exitDoor = null;
+  }
+
+  #resetStalkerAIState(spawnX, spawnZ) {
+    this.stalkerPos.x = spawnX;
+    this.stalkerPos.z = spawnZ;
+    this.stalkerState = 'PATROL';
+    this.stalkerInvestigateTimer = 0;
+    this.stalkerSearchTimer = 0;
+    this.stalkerLoseSightTimer = 0;
+    this.stalkerSawAlcoveEntry = false;
+    this.wasHiding = false;
+    this.stalkerAnimPhase = 0;
+    this.stalkerTargetYaw = 0;
+    this.stalkerStalkTimer = 0;
+    this.stalkerStalkCooldown = 4.0;
+    this.stalkerJunctionPauseTimer = 0;
+    this.stalkerJunctionPauseCooldown = 3.0;
+    this.stalkerStareElapsed = 0;
+    this.stalkerBlinkEvent = false;
+    this.jumpscareTimer = 0;
+    this.jumpscareStartYaw = 0;
+    this.jumpscareStartPitch = 0;
+    this.jumpscareStalkerYaw = 0;
+    this.urgentInvestigate = false;
+    this.breakerPingTimer = 0;
+    this.chaseMemoryTimer = 0;
+    this.chaseHadLOS = false;
+    this.stalkerStuckTimer = 0;
+    this.timeSinceCloseEncounter = 0;
+    this.hearingRepathTimer = 0;
+    this.hasPatrolTarget = false;
+    this.searchPointCount = 0;
+    this.searchPointIndex = 0;
+    this.investigateTarget.x = spawnX;
+    this.investigateTarget.z = spawnZ;
+    this.lastKnownPlayerPos.x = spawnX;
+    this.lastKnownPlayerPos.z = spawnZ;
+    this.patrolTarget.x = spawnX;
+    this.patrolTarget.z = spawnZ;
+    this.playerVel.x = 0;
+    this.playerVel.z = 0;
+    this.searchPoints[0].x = 0;
+    this.searchPoints[0].z = 0;
+    this.searchPoints[1].x = 0;
+    this.searchPoints[1].z = 0;
+    this.roamIndex = -1;
+    this.activePath.length = 0;
+    this.pathCursor = 0;
+    this.repathTimer = 0;
   }
 
   #distanceXZ(ax, az, bx, bz) {
