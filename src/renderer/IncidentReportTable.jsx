@@ -50,7 +50,9 @@ export function IncidentReportTable({
     >
       <div className="debrief-header">
         <span>SUBJECT TELEMETRY LOG</span>
-        <span className="debrief-sector">SECTOR 04</span>
+        <span className="debrief-sector">
+          {runStats.sectorCode || 'SECTOR A-04'}
+        </span>
       </div>
       <div className="debrief-table" role="table">
         {rows.map((row) => (

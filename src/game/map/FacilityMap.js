@@ -1,35 +1,103 @@
 export const CELL_SIZE = 2.0;
 export const WALL_HEIGHT = 3.2;
 
-/**
- * 18x18 multi-wing abandoned-facility grid:
- * '#' = concrete wall, 'M' = dark metal alcove wall, 'A' = hiding alcove floor,
- * 'B' = circuit breaker station, 'X' = exit airlock, '.' = walkable corridor/hub,
- * 'P' = player spawn, 'S' = stalker spawn.
- */
-export const FACILITY_GRID = [
-  '##################',
-  '#....MAM..X..MAM.#',
-  '#....M.M.....M.M.#',
-  '#..#..........S..#',
-  '#B.#..#....#..#..#',
-  '#................#',
-  '#..#..#....#..#..#',
-  '#M..............M#',
-  '#A....#....#....A#',
-  '#M..............M#',
-  '#..#..#....#..#..#',
-  '#................#',
-  '#..#....##....#..#',
-  '#....#.......#..B#',
-  '#.#B.............#',
-  '#.......P........#',
-  '#...MAM.....MAM..#',
-  '##################',
+const SECTOR_BLUEPRINTS = [
+  {
+    code: 'SECTOR A-04',
+    grid: [
+      '##################',
+      '#....MAM.X...MAM.#',
+      '#..#.............#',
+      '#..#....###......#',
+      '#b...............#',
+      '#....#......#...b#',
+      '#....#......#....#',
+      '#M..............M#',
+      '#A......##......A#',
+      '#M......##......M#',
+      '#....#......#....#',
+      '#....#......#....#',
+      '#b...............#',
+      '#......####.....b#',
+      '#..#..........#..#',
+      '#..b....P.....b..#',
+      '#....MAM..MAM....#',
+      '##################',
+    ],
+  },
+  {
+    code: 'SECTOR B-09',
+    grid: [
+      '##################',
+      '#b..MAM..X..MAM.b#',
+      '#................#',
+      '#..###......###..#',
+      '#..#..........#..#',
+      '#M......##......M#',
+      '#A......##......A#',
+      '#M..............M#',
+      '#....#......#....#',
+      '#b...#......#...b#',
+      '#....#......#....#',
+      '#M..............M#',
+      '#A......##......A#',
+      '#M..#........#..M#',
+      '#..b#........#b..#',
+      '#.......P........#',
+      '#................#',
+      '##################',
+    ],
+  },
+  {
+    code: 'SECTOR C-12',
+    grid: [
+      '##################',
+      '#b...MAM...X.MAM.#',
+      '#................#',
+      '#..####....####..#',
+      '#.............b..#',
+      '#M...#...........#',
+      '#A...#....####..M#',
+      '#M...#..........A#',
+      '#.......##......M#',
+      '#b......##.......#',
+      '#M...........#...#',
+      '#A...####....#..b#',
+      '#M...........#...#',
+      '#......#.........#',
+      '#..###.#...###...#',
+      '#..b....P....b...#',
+      '#....MAM..MAM....#',
+      '##################',
+    ],
+  },
+  {
+    code: 'SECTOR D-07',
+    grid: [
+      '##################',
+      '#..MAM...X..MAM.b#',
+      '#b...............#',
+      '#...###....###...#',
+      '#...#.#....#.#...#',
+      '#M..#.#....#.#..M#',
+      '#A..............A#',
+      '#M......##......M#',
+      '#...#........#...#',
+      '#b..#........#..b#',
+      '#...#........#...#',
+      '#M......##......M#',
+      '#A..............A#',
+      '#M..#.#....#.#..M#',
+      '#...#.#....#.#...#',
+      '#b......P.......b#',
+      '#................#',
+      '##################',
+    ],
+  },
 ];
 
-export const GRID_ROWS = FACILITY_GRID.length;
-export const GRID_COLS = FACILITY_GRID[0].length;
+export const GRID_ROWS = SECTOR_BLUEPRINTS[0].grid.length;
+export const GRID_COLS = SECTOR_BLUEPRINTS[0].grid[0].length;
 export const WORLD_WIDTH = GRID_COLS * CELL_SIZE;
 export const WORLD_DEPTH = GRID_ROWS * CELL_SIZE;
 export const TOTAL_CELLS = GRID_ROWS * GRID_COLS;
@@ -49,6 +117,11 @@ const DIRS = [
   [0, -1],
 ];
 
+let activeGrid = SECTOR_BLUEPRINTS[0].grid.map((row) => row.split(''));
+let activeSectorCode = 'SECTOR A-04';
+let lastBlueprintIdx = -1;
+let lastMirror = false;
+
 export function cellToWorldX(col) {
   return (col - HALF_COL) * CELL_SIZE;
 }
@@ -65,11 +138,15 @@ export function worldToRow(z) {
   return Math.round(z / CELL_SIZE + HALF_ROW);
 }
 
+export function getActiveSectorCode() {
+  return activeSectorCode;
+}
+
 export function getCellChar(col, row) {
   if (row < 0 || row >= GRID_ROWS || col < 0 || col >= GRID_COLS) {
     return '#';
   }
-  return FACILITY_GRID[row][col];
+  return activeGrid[row][col];
 }
 
 export function isSolidCell(col, row) {
@@ -81,10 +158,210 @@ export function isAlcoveWorldPosition(x, z) {
   return getCellChar(worldToCol(x), worldToRow(z)) === 'A';
 }
 
+function shuffleInPlace(arr) {
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+function hasAdjacentWall(grid, col, row) {
+  for (let i = 0; i < DIRS.length; i += 1) {
+    const nc = col + DIRS[i][0];
+    const nr = row + DIRS[i][1];
+    if (nr < 0 || nr >= GRID_ROWS || nc < 0 || nc >= GRID_COLS) continue;
+    const ch = grid[nr][nc];
+    if (ch === '#' || ch === 'M') return true;
+  }
+  return false;
+}
+
+function isReachable(startCol, startRow, goalCol, goalRow) {
+  if (startCol === goalCol && startRow === goalRow) return true;
+  if (isSolidCell(startCol, startRow) || isSolidCell(goalCol, goalRow)) {
+    return false;
+  }
+  bfsVisited.fill(0);
+  const startIdx = startRow * GRID_COLS + startCol;
+  const goalIdx = goalRow * GRID_COLS + goalCol;
+
+  let head = 0;
+  let tail = 0;
+  bfsQueue[tail] = startIdx;
+  bfsVisited[startIdx] = 1;
+  tail += 1;
+
+  while (head < tail) {
+    const curr = bfsQueue[head];
+    head += 1;
+    if (curr === goalIdx) return true;
+
+    const cr = (curr / GRID_COLS) | 0;
+    const cc = curr % GRID_COLS;
+    for (let i = 0; i < 4; i += 1) {
+      const nc = cc + DIRS[i][0];
+      const nr = cr + DIRS[i][1];
+      if (isSolidCell(nc, nr)) continue;
+      const nextIdx = nr * GRID_COLS + nc;
+      if (bfsVisited[nextIdx] !== 0) continue;
+      bfsVisited[nextIdx] = 1;
+      bfsQueue[tail] = nextIdx;
+      tail += 1;
+    }
+  }
+  return false;
+}
+
+function buildSectorFromBlueprint(blueprintIdx, mirror) {
+  const blueprint = SECTOR_BLUEPRINTS[blueprintIdx];
+  const grid = blueprint.grid.map((row) => {
+    const chars = row.split('');
+    if (mirror) chars.reverse();
+    return chars;
+  });
+
+  const breakerCandidates = [];
+  let playerCell = null;
+  let exitCell = null;
+
+  for (let row = 0; row < GRID_ROWS; row += 1) {
+    for (let col = 0; col < GRID_COLS; col += 1) {
+      const ch = grid[row][col];
+      if (ch === 'b') {
+        if (hasAdjacentWall(grid, col, row)) {
+          breakerCandidates.push({ col, row });
+        }
+        grid[row][col] = '.';
+      } else if (ch === 'P') {
+        playerCell = { col, row };
+      } else if (ch === 'X') {
+        exitCell = { col, row };
+      }
+    }
+  }
+
+  shuffleInPlace(breakerCandidates);
+  let chosenBreakers = [];
+  const minCellSpacings = [8, 6, 4, 0];
+  for (let s = 0; s < minCellSpacings.length; s += 1) {
+    const minSpacing = minCellSpacings[s];
+    chosenBreakers = [];
+    for (let i = 0; i < breakerCandidates.length; i += 1) {
+      const cand = breakerCandidates[i];
+      let farEnough = true;
+      for (let j = 0; j < chosenBreakers.length; j += 1) {
+        const picked = chosenBreakers[j];
+        const manhattan =
+          Math.abs(cand.col - picked.col) + Math.abs(cand.row - picked.row);
+        if (manhattan < minSpacing) {
+          farEnough = false;
+          break;
+        }
+      }
+      if (farEnough) {
+        chosenBreakers.push(cand);
+        if (chosenBreakers.length === 3) break;
+      }
+    }
+    if (chosenBreakers.length === 3) break;
+  }
+
+  for (let i = 0; i < chosenBreakers.length; i += 1) {
+    const b = chosenBreakers[i];
+    grid[b.row][b.col] = 'B';
+  }
+
+  // Commit grid temporarily so isSolidCell / hasLineOfSight / isReachable operate on it.
+  activeGrid = grid;
+  const suffix = mirror ? 'M' : '';
+  activeSectorCode = `${blueprint.code}${suffix}`;
+
+  if (!playerCell || !exitCell || chosenBreakers.length < 3) {
+    return false;
+  }
+
+  // Pick randomized out-of-LOS Stalker spawn >= 10 units from player (preferring 11..16u).
+  const px = cellToWorldX(playerCell.col);
+  const pz = cellToWorldZ(playerCell.row);
+  const preferredSpawns = [];
+  const fallbackSpawns = [];
+  for (let row = 1; row < GRID_ROWS - 1; row += 1) {
+    for (let col = 1; col < GRID_COLS - 1; col += 1) {
+      if (grid[row][col] !== '.') continue;
+      const sx = cellToWorldX(col);
+      const sz = cellToWorldZ(row);
+      const dist = Math.hypot(sx - px, sz - pz);
+      if (dist < 10.0) continue;
+      if (hasLineOfSight(px, pz, sx, sz)) continue;
+      if (!isReachable(playerCell.col, playerCell.row, col, row)) continue;
+      if (dist <= 16.5) {
+        preferredSpawns.push({ col, row });
+      } else {
+        fallbackSpawns.push({ col, row });
+      }
+    }
+  }
+
+  const spawnPool =
+    preferredSpawns.length > 0 ? preferredSpawns : fallbackSpawns;
+  if (spawnPool.length > 0) {
+    const picked = spawnPool[Math.floor(Math.random() * spawnPool.length)];
+    grid[picked.row][picked.col] = 'S';
+  } else {
+    grid[2][2] = 'S';
+  }
+
+  // Verify connectivity: Player -> all 3 Breakers and Exit Airlock.
+  if (
+    !isReachable(playerCell.col, playerCell.row, exitCell.col, exitCell.row)
+  ) {
+    return false;
+  }
+  for (let i = 0; i < chosenBreakers.length; i += 1) {
+    const b = chosenBreakers[i];
+    if (!isReachable(playerCell.col, playerCell.row, b.col, b.row)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Generates a fresh, BFS-verified shuffled sector layout (avoiding back-to-back repeats).
+ */
+export function generateShuffledSector() {
+  const candidates = [];
+  for (let idx = 0; idx < SECTOR_BLUEPRINTS.length; idx += 1) {
+    for (let m = 0; m <= 1; m += 1) {
+      const mirror = m === 1;
+      if (idx === lastBlueprintIdx && mirror === lastMirror) continue;
+      candidates.push({ idx, mirror });
+    }
+  }
+  shuffleInPlace(candidates);
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const { idx, mirror } = candidates[i];
+    if (buildSectorFromBlueprint(idx, mirror)) {
+      lastBlueprintIdx = idx;
+      lastMirror = mirror;
+      return activeSectorCode;
+    }
+  }
+
+  buildSectorFromBlueprint(0, false);
+  lastBlueprintIdx = 0;
+  lastMirror = false;
+  return activeSectorCode;
+}
+
 export function findSpawnPoint(marker) {
   for (let row = 0; row < GRID_ROWS; row += 1) {
     for (let col = 0; col < GRID_COLS; col += 1) {
-      if (FACILITY_GRID[row][col] === marker) {
+      if (activeGrid[row][col] === marker) {
         return { x: cellToWorldX(col), z: cellToWorldZ(row), col, row };
       }
     }
@@ -99,7 +376,7 @@ export function createBreakerConfigs() {
   const list = [];
   for (let row = 0; row < GRID_ROWS; row += 1) {
     for (let col = 0; col < GRID_COLS; col += 1) {
-      if (FACILITY_GRID[row][col] !== 'B') continue;
+      if (activeGrid[row][col] !== 'B') continue;
 
       let wallDx = 0;
       let wallDz = -1;
@@ -147,8 +424,7 @@ export function createAlcoveLightCoords() {
   const alcoves = [];
   for (let row = 0; row < GRID_ROWS; row += 1) {
     for (let col = 0; col < GRID_COLS; col += 1) {
-      if (FACILITY_GRID[row][col] !== 'A') continue;
-      // Find doorway direction so warning decal sits right outside the alcove entrance.
+      if (activeGrid[row][col] !== 'A') continue;
       let doorDx = 0;
       let doorDz = 0;
       for (let i = 0; i < DIRS.length; i += 1) {
@@ -174,29 +450,257 @@ export function createAlcoveLightCoords() {
   return alcoves;
 }
 
+function findNearestWalkableCell(targetCol, targetRow) {
+  let best = null;
+  let bestDist = Infinity;
+  for (let row = 1; row < GRID_ROWS - 1; row += 1) {
+    for (let col = 1; col < GRID_COLS - 1; col += 1) {
+      if (isSolidCell(col, row) || activeGrid[row][col] === 'A') continue;
+      const d = Math.hypot(col - targetCol, row - targetRow);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { col, row };
+      }
+    }
+  }
+  return best || { col: 8, row: 8 };
+}
+
 export function createCorridorLightCoords() {
-  return [
-    { x: cellToWorldX(4), z: cellToWorldZ(5), color: 0x883322 },
-    { x: cellToWorldX(13), z: cellToWorldZ(5), color: 0x557788 },
-    { x: cellToWorldX(8), z: cellToWorldZ(8), color: 0x557788 },
-    { x: cellToWorldX(4), z: cellToWorldZ(11), color: 0x557788 },
-    { x: cellToWorldX(13), z: cellToWorldZ(11), color: 0x883322 },
+  const anchors = [
+    { col: 4, row: 5, color: 0x883322 },
+    { col: 13, row: 5, color: 0x557788 },
+    { col: 8, row: 8, color: 0x557788 },
+    { col: 4, row: 11, color: 0x557788 },
+    { col: 13, row: 11, color: 0x883322 },
   ];
+  const result = [];
+  for (let i = 0; i < anchors.length; i += 1) {
+    const a = anchors[i];
+    const cell = findNearestWalkableCell(a.col, a.row);
+    result.push({
+      col: cell.col,
+      row: cell.row,
+      x: cellToWorldX(cell.col),
+      z: cellToWorldZ(cell.row),
+      color: a.color,
+    });
+  }
+  return result;
 }
 
 export function createRoamNodes() {
-  return [
-    { col: 2, row: 2, x: cellToWorldX(2), z: cellToWorldZ(2) },
-    { col: 8, row: 2, x: cellToWorldX(8), z: cellToWorldZ(2) },
-    { col: 14, row: 2, x: cellToWorldX(14), z: cellToWorldZ(2) },
-    { col: 4, row: 5, x: cellToWorldX(4), z: cellToWorldZ(5) },
-    { col: 13, row: 5, x: cellToWorldX(13), z: cellToWorldZ(5) },
-    { col: 8, row: 7, x: cellToWorldX(8), z: cellToWorldZ(7) },
-    { col: 4, row: 11, x: cellToWorldX(4), z: cellToWorldZ(11) },
-    { col: 13, row: 11, x: cellToWorldX(13), z: cellToWorldZ(11) },
-    { col: 4, row: 14, x: cellToWorldX(4), z: cellToWorldZ(14) },
-    { col: 15, row: 14, x: cellToWorldX(15), z: cellToWorldZ(14) },
+  const targets = [
+    [2, 2],
+    [8, 2],
+    [15, 2],
+    [4, 5],
+    [13, 5],
+    [8, 7],
+    [4, 11],
+    [13, 11],
+    [3, 14],
+    [14, 14],
   ];
+  const nodes = [];
+  const seen = new Set();
+  for (let i = 0; i < targets.length; i += 1) {
+    const cell = findNearestWalkableCell(targets[i][0], targets[i][1]);
+    const key = cell.row * GRID_COLS + cell.col;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    nodes.push({
+      col: cell.col,
+      row: cell.row,
+      x: cellToWorldX(cell.col),
+      z: cellToWorldZ(cell.row),
+    });
+  }
+  return nodes;
+}
+
+/**
+ * Picks 4-6 floor hazard patches ('GLASS' / 'WATER') on shortcut corridors/junctions,
+ * keeping clear spacing from player spawn and keeping adjacent/alternate lanes open.
+ */
+export function createHazardPlacements() {
+  const player = findSpawnPoint('P');
+  const candidates = [];
+
+  for (let row = 2; row < GRID_ROWS - 2; row += 1) {
+    for (let col = 2; col < GRID_COLS - 2; col += 1) {
+      if (activeGrid[row][col] !== '.') continue;
+      const wx = cellToWorldX(col);
+      const wz = cellToWorldZ(row);
+      const dPlayer = Math.hypot(wx - player.x, wz - player.z);
+      if (dPlayer < 5.0) continue;
+
+      let walkableNeighbors = 0;
+      for (let i = 0; i < 4; i += 1) {
+        if (!isSolidCell(col + DIRS[i][0], row + DIRS[i][1])) {
+          walkableNeighbors += 1;
+        }
+      }
+      // Prefer open junctions / multi-lane corridors so players can route around or freeze cleanly.
+      if (walkableNeighbors < 3) continue;
+      candidates.push({ col, row, x: wx, z: wz });
+    }
+  }
+
+  shuffleInPlace(candidates);
+  const targetCount = 4 + Math.floor(Math.random() * 3); // 4..6 patches
+  const chosen = [];
+
+  for (
+    let i = 0;
+    i < candidates.length && chosen.length < targetCount;
+    i += 1
+  ) {
+    const c = candidates[i];
+    let wellSpaced = true;
+    for (let j = 0; j < chosen.length; j += 1) {
+      if (Math.hypot(c.x - chosen[j].x, c.z - chosen[j].z) < 4.5) {
+        wellSpaced = false;
+        break;
+      }
+    }
+    if (!wellSpaced) continue;
+
+    chosen.push({
+      type: chosen.length % 2 === 0 ? 'GLASS' : 'WATER',
+      col: c.col,
+      row: c.row,
+      x: c.x,
+      z: c.z,
+      radius: 0.92,
+      rot: Math.random() * Math.PI * 2,
+    });
+  }
+
+  return chosen;
+}
+
+/**
+ * Picks snag-free corner locations for barrels/crates plus flush wall valve manifolds.
+ */
+export function createPropPlacements(hazards = []) {
+  const hazardKeys = new Set(hazards.map((h) => h.row * GRID_COLS + h.col));
+  const cornerProps = [];
+  const wallValves = [];
+  const usedCornerCells = new Set();
+
+  const cornerChecks = [
+    [-1, -1],
+    [1, -1],
+    [-1, 1],
+    [1, 1],
+  ];
+
+  const cornerCandidates = [];
+  const valveCandidates = [];
+
+  for (let row = 1; row < GRID_ROWS - 1; row += 1) {
+    for (let col = 1; col < GRID_COLS - 1; col += 1) {
+      if (activeGrid[row][col] !== '.') continue;
+      if (hazardKeys.has(row * GRID_COLS + col)) continue;
+
+      let walkableNeighbors = 0;
+      for (let i = 0; i < 4; i += 1) {
+        if (!isSolidCell(col + DIRS[i][0], row + DIRS[i][1])) {
+          walkableNeighbors += 1;
+        }
+      }
+
+      // Corner props: only tuck into inside walls where two orthogonal '#' sides meet.
+      if (walkableNeighbors >= 2) {
+        for (let k = 0; k < cornerChecks.length; k += 1) {
+          const dx = cornerChecks[k][0];
+          const dz = cornerChecks[k][1];
+          const chX = getCellChar(col + dx, row);
+          const chZ = getCellChar(col, row + dz);
+          if (chX === '#' && chZ === '#') {
+            cornerCandidates.push({ col, row, dx, dz });
+            break;
+          }
+        }
+      }
+
+      // Wall valves: mount flush on straight concrete walls away from corners.
+      if (walkableNeighbors >= 2) {
+        for (let i = 0; i < 4; i += 1) {
+          const wdx = DIRS[i][0];
+          const wdz = DIRS[i][1];
+          if (getCellChar(col + wdx, row + wdz) === '#') {
+            valveCandidates.push({ col, row, wallDx: wdx, wallDz: wdz });
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  shuffleInPlace(cornerCandidates);
+  for (
+    let i = 0;
+    i < cornerCandidates.length && cornerProps.length < 7;
+    i += 1
+  ) {
+    const cc = cornerCandidates[i];
+    const key = cc.row * GRID_COLS + cc.col;
+    if (usedCornerCells.has(key)) continue;
+
+    let tooClose = false;
+    const cx = cellToWorldX(cc.col);
+    const cz = cellToWorldZ(cc.row);
+    for (let j = 0; j < cornerProps.length; j += 1) {
+      if (
+        Math.hypot(cx - cornerProps[j].cellX, cz - cornerProps[j].cellZ) < 4.5
+      ) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+
+    usedCornerCells.add(key);
+    const isCrate = cornerProps.length % 3 === 1;
+    cornerProps.push({
+      kind: isCrate ? 'CRATE' : 'BARREL',
+      cellX: cx,
+      cellZ: cz,
+      x: cx + cc.dx * 0.58,
+      z: cz + cc.dz * 0.58,
+      dx: cc.dx,
+      dz: cc.dz,
+      radius: isCrate ? 0.34 : 0.28,
+      rotY: Math.random() * 0.45,
+    });
+  }
+
+  shuffleInPlace(valveCandidates);
+  for (let i = 0; i < valveCandidates.length && wallValves.length < 5; i += 1) {
+    const vc = valveCandidates[i];
+    const key = vc.row * GRID_COLS + vc.col;
+    if (usedCornerCells.has(key)) continue;
+    const vx = cellToWorldX(vc.col);
+    const vz = cellToWorldZ(vc.row);
+    let tooClose = false;
+    for (let j = 0; j < wallValves.length; j += 1) {
+      if (Math.hypot(vx - wallValves[j].x, vz - wallValves[j].z) < 5.0) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+    wallValves.push({
+      x: vx,
+      z: vz,
+      wallDx: vc.wallDx,
+      wallDz: vc.wallDz,
+    });
+  }
+
+  return { cornerProps, wallValves };
 }
 
 /**

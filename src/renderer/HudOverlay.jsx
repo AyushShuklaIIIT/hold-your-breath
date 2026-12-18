@@ -56,9 +56,11 @@ function readHudSnapshot() {
     compassLabel: gameState.compassLabel,
     compassDist: gameState.compassDist,
     powerNotice: gameState.powerNotice,
+    sectorCode: gameState.sectorCode,
     visorAlert: gameState.visorAlert,
     warningHint: bioState.warningHint,
     runStats: {
+      sectorCode: gameState.runStats.sectorCode,
       durationSec: Number(gameState.runStats.durationSec.toFixed(1)),
       breakersRestored: gameState.runStats.breakersRestored,
       breakersTotal: gameState.runStats.breakersTotal,
@@ -120,8 +122,10 @@ function isSameSnapshot(a, b) {
     a.compassLabel === b.compassLabel &&
     a.compassDist === b.compassDist &&
     a.powerNotice === b.powerNotice &&
+    a.sectorCode === b.sectorCode &&
     a.visorAlert === b.visorAlert &&
     a.warningHint === b.warningHint &&
+    a.runStats.sectorCode === b.runStats.sectorCode &&
     a.runStats.durationSec === b.runStats.durationSec &&
     a.runStats.breakersRestored === b.runStats.breakersRestored &&
     a.runStats.breakersTotal === b.runStats.breakersTotal &&
@@ -274,7 +278,20 @@ export function HudOverlay({ paused = false, onRestartRun, onQuitToTitle }) {
                 style={{ transform: `rotate(${hud.compassAngleDeg}deg)` }}
                 aria-hidden="true"
               >
-                ▲
+                <svg
+                  className="compass-arrow-svg"
+                  width="16"
+                  height="18"
+                  viewBox="0 0 16 18"
+                >
+                  <path
+                    d="M8 1 L14.5 16 L8 12.2 L1.5 16 Z"
+                    fill="currentColor"
+                    stroke="rgba(5, 9, 16, 0.92)"
+                    strokeWidth="1.1"
+                    strokeLinejoin="round"
+                  />
+                </svg>
               </span>
               <span
                 className={`compass-target ${hud.exitUnlocked ? 'text-ready' : ''}`}
@@ -286,8 +303,8 @@ export function HudOverlay({ paused = false, onRestartRun, onQuitToTitle }) {
               className={`visor-objective ${hud.exitUnlocked ? 'objective-unlocked' : ''}`}
             >
               {hud.exitUnlocked
-                ? 'AIRLOCK UNLOCKED: REACH NORTH EXIT'
-                : `POWER RESTORED: ${hud.breakersDone} / ${hud.breakersTotal}`}
+                ? `${hud.sectorCode} · AIRLOCK UNLOCKED`
+                : `${hud.sectorCode} · POWER: ${hud.breakersDone} / ${hud.breakersTotal}`}
             </div>
           </div>
 

@@ -25,11 +25,13 @@ export const gameState = {
   compassLabel: 'BREAKER',
   compassDist: 0,
   powerNotice: '',
+  sectorCode: 'SECTOR A-04',
   panicLevel: 0,
   restingBpm: null,
   visorAlert: '',
   dominantExpression: 'NEUTRAL',
   runStats: {
+    sectorCode: 'SECTOR A-04',
     durationSec: 0,
     breakersRestored: 0,
     breakersTotal: 3,
@@ -70,10 +72,12 @@ export function resetGameState() {
   gameState.compassLabel = 'BREAKER';
   gameState.compassDist = 0;
   gameState.powerNotice = '';
+  gameState.sectorCode = 'SECTOR A-04';
   gameState.panicLevel = 0;
   gameState.restingBpm = null;
   gameState.visorAlert = '';
   gameState.dominantExpression = 'NEUTRAL';
+  gameState.runStats.sectorCode = 'SECTOR A-04';
   gameState.runStats.durationSec = 0;
   gameState.runStats.breakersRestored = 0;
   gameState.runStats.breakersTotal = 3;

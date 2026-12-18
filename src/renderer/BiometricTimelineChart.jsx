@@ -24,6 +24,9 @@ function getEventMarkerStyle(type) {
       return { color: '#ef4444', shape: 'triangle' };
     case 'VOCAL':
       return { color: '#fbbf24', shape: 'circle' };
+    case 'GLASS':
+    case 'WATER':
+      return { color: '#fb923c', shape: 'circle' };
     case 'BLINK':
       return { color: '#7dd3fc', shape: 'dot' };
     case 'CAUGHT':
@@ -377,6 +380,10 @@ export function BiometricTimelineChart({ runStats, accentTone = 'crimson' }) {
         <span className="legend-item">
           <span className="legend-swatch swatch-vocal" />
           VOCAL
+        </span>
+        <span className="legend-item">
+          <span className="legend-swatch swatch-hazard" />
+          HAZARD
         </span>
         <span className="legend-item">
           <span className="legend-swatch swatch-blink" />

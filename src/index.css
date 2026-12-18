@@ -186,10 +186,18 @@ body,
 }
 
 .compass-arrow {
-  display: inline-block;
-  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 18px;
+  transform-origin: center;
   color: #fbbf24;
   transition: transform 0.1s linear;
+}
+
+.compass-arrow-svg {
+  display: block;
 }
 
 .compass-target {
@@ -545,6 +553,11 @@ body,
 
 .swatch-vocal {
   background: #fbbf24;
+  border-radius: 50%;
+}
+
+.swatch-hazard {
+  background: #fb923c;
   border-radius: 50%;
 }
 

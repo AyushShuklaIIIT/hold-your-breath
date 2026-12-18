@@ -7,6 +7,9 @@ const AUDIO_FILES = {
   jumpscare: `${AUDIO_BASE}jumpscare.mp3`,
   bone_cracking: `${AUDIO_BASE}bone_cracking.mp3`,
   zombie_eating_flesh: `${AUDIO_BASE}zombie_eating_flesh.mp3`,
+  broken_glass_walk: `${AUDIO_BASE}broken_glass_walk.mp3`,
+  water_step_puddle: `${AUDIO_BASE}water_step_puddle.mp3`,
+  warning_siren_loopable: `${AUDIO_BASE}warning_siren_loopable.mp3`,
 };
 
 const rawAudioCache = new Map();
@@ -84,6 +87,10 @@ export class HorrorAudio {
   #droneGain = null;
   #droneBufferSource = null;
   #droneBufferGain = null;
+  #sirenSource = null;
+  #sirenFilter = null;
+  #sirenGain = null;
+  #evacuationSirenActive = false;
   #noiseBuffer = null;
   #decodedBuffers = new Map();
   #decodePending = new Map();
@@ -98,6 +105,8 @@ export class HorrorAudio {
   #lastStepAudioTime = -10;
   #lastBoneCrackTime = -10;
   #lastLurkFleshTime = -10;
+  #lastGlassTime = -10;
+  #lastWaterTime = -10;
   #wasInStepRange = false;
   #masterVolume = 0.75;
   #paused = false;
@@ -132,6 +141,14 @@ export class HorrorAudio {
                   this.#ctx?.state === 'running'
                 ) {
                   this.#startDroneLoop();
+                } else if (
+                  key === 'warning_siren_loopable' &&
+                  this.#evacuationSirenActive &&
+                  !this.#paused &&
+                  !this.#ended &&
+                  this.#ctx?.state === 'running'
+                ) {
+                  this.#startSirenLoopNode();
                 }
               }
             })
@@ -168,6 +185,7 @@ export class HorrorAudio {
     const now = this.#ctx.currentTime;
     if (this.#paused) {
       this.#stopDroneLoop();
+      this.#stopSirenLoopNode();
       this.#stopAllActiveOneShots();
       if (this.#heartbeatGain) {
         this.#heartbeatGain.gain.cancelScheduledValues(now);
@@ -186,11 +204,17 @@ export class HorrorAudio {
           .then(() => {
             if (!this.#destroyed && !this.#paused && !this.#ended) {
               this.#startDroneLoop();
+              if (this.#evacuationSirenActive) {
+                this.#startSirenLoopNode();
+              }
             }
           })
           .catch(() => {});
       } else if (!this.#ended) {
         this.#startDroneLoop();
+        if (this.#evacuationSirenActive) {
+          this.#startSirenLoopNode();
+        }
       }
       if (this.#heartbeatGain && !this.#ended) {
         this.#heartbeatGain.gain.cancelScheduledValues(now);
@@ -260,11 +284,16 @@ export class HorrorAudio {
     this.#ended = Boolean(ended);
     this.#heartbeatTimerMs = 0;
     this.#footstepTimerMs = 0;
+    this.#lastStepAudioTime = -10;
     this.#lastBoneCrackTime = -10;
     this.#lastLurkFleshTime = -10;
+    this.#lastGlassTime = -10;
+    this.#lastWaterTime = -10;
     this.#wasInStepRange = false;
     if (this.#ended) {
+      this.#evacuationSirenActive = false;
       this.#stopDroneLoop();
+      this.#stopSirenLoopNode();
       this.#stopAllActiveOneShots();
     }
     if (this.#destroyed || !this.#ctx) return;
@@ -301,9 +330,13 @@ export class HorrorAudio {
     this.#lastStepAudioTime = -10;
     this.#lastBoneCrackTime = -10;
     this.#lastLurkFleshTime = -10;
+    this.#lastGlassTime = -10;
+    this.#lastWaterTime = -10;
     this.#wasInStepRange = false;
+    this.#evacuationSirenActive = false;
     this.#paused = false;
     this.#ended = false;
+    this.#stopSirenLoopNode();
     this.#stopAllActiveOneShots();
     if (this.#destroyed || !this.#ctx || !this.#visorFilter) return;
 
@@ -894,7 +927,9 @@ export class HorrorAudio {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.#stopDroneLoop();
+    this.#stopSirenLoopNode();
     this.#stopAllActiveOneShots();
+    this.#evacuationSirenActive = false;
     this.#decodedBuffers.clear();
     this.#decodePending.clear();
 
@@ -932,6 +967,201 @@ export class HorrorAudio {
     this.#droneFilter = null;
     this.#droneGain = null;
     this.#noiseBuffer = null;
+  }
+
+  /** Randomized 0.6-1.0s broken glass crunch routed through #visorFilter. */
+  playGlassCrunch() {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.#ctx.currentTime;
+    if (now - this.#lastGlassTime < 0.42) return;
+    this.#lastGlassTime = now;
+
+    const buffer = this.#decodedBuffers.get('broken_glass_walk');
+    if (buffer && buffer.duration > 0.2) {
+      const sliceLen = Math.min(randomRange(0.6, 1.0), buffer.duration);
+      const maxOffset = Math.max(0, buffer.duration - sliceLen);
+      this.#playSlicedBuffer({
+        buffer,
+        startTime: now,
+        offsetSec: Math.random() * maxOffset,
+        sliceDurationSec: sliceLen,
+        playbackRate: randomRange(0.92, 1.08),
+        peakGain: 0.34,
+        fadeInSec: 0.015,
+        fadeOutSec: 0.08,
+        destNode: this.#visorFilter,
+        kind: 'hazard',
+      });
+      return;
+    }
+
+    // Procedural crystalline crunch fallback if MP3 failed to decode.
+    if (this.#noiseBuffer && this.#visorFilter) {
+      const src = this.#ctx.createBufferSource();
+      src.buffer = this.#noiseBuffer;
+      const hp = this.#ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(2400, now);
+      const gain = this.#ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.22, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      src.connect(hp);
+      hp.connect(gain);
+      gain.connect(this.#visorFilter);
+      src.start(now);
+      src.stop(now + 0.26);
+    }
+  }
+
+  /** Randomized 0.5-0.8s standing-water puddle step routed through #visorFilter. */
+  playWaterStep() {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.#ctx.currentTime;
+    if (now - this.#lastWaterTime < 0.46) return;
+    this.#lastWaterTime = now;
+
+    const buffer = this.#decodedBuffers.get('water_step_puddle');
+    if (buffer && buffer.duration > 0.2) {
+      const sliceLen = Math.min(randomRange(0.5, 0.8), buffer.duration);
+      const maxOffset = Math.max(0, buffer.duration - sliceLen);
+      this.#playSlicedBuffer({
+        buffer,
+        startTime: now,
+        offsetSec: Math.random() * maxOffset,
+        sliceDurationSec: sliceLen,
+        playbackRate: randomRange(0.92, 1.08),
+        peakGain: 0.28,
+        fadeInSec: 0.02,
+        fadeOutSec: 0.09,
+        destNode: this.#visorFilter,
+        kind: 'hazard',
+      });
+      return;
+    }
+
+    if (this.#noiseBuffer && this.#visorFilter) {
+      const src = this.#ctx.createBufferSource();
+      src.buffer = this.#noiseBuffer;
+      const bp = this.#ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(880, now);
+      bp.frequency.exponentialRampToValueAtTime(420, now + 0.22);
+      bp.Q.value = 1.6;
+      const gain = this.#ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.2, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+      src.connect(bp);
+      bp.connect(gain);
+      gain.connect(this.#visorFilter);
+      src.start(now);
+      src.stop(now + 0.27);
+    }
+  }
+
+  /** Loops warning_siren_loopable.mp3 through #visorFilter when all 3 breakers unlock the airlock. */
+  startEvacuationSiren() {
+    if (this.#destroyed || this.#ended) return;
+    this.#evacuationSirenActive = true;
+    if (!this.#paused && this.#ctx?.state === 'running') {
+      this.#startSirenLoopNode();
+    }
+  }
+
+  stopEvacuationSiren() {
+    this.#evacuationSirenActive = false;
+    this.#stopSirenLoopNode();
+  }
+
+  #startSirenLoopNode() {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#evacuationSirenActive ||
+      !this.#ctx ||
+      !this.#visorFilter
+    ) {
+      return;
+    }
+    const buffer = this.#decodedBuffers.get('warning_siren_loopable');
+    if (!buffer) return;
+
+    this.#stopSirenLoopNode();
+
+    const now = this.#ctx.currentTime;
+    const src = this.#ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+
+    const filter = this.#ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(2800, now);
+    filter.Q.value = 0.7;
+
+    const gain = this.#ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.22, now + 0.35);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.#visorFilter);
+    src.start(now);
+
+    this.#sirenSource = src;
+    this.#sirenFilter = filter;
+    this.#sirenGain = gain;
+  }
+
+  #stopSirenLoopNode() {
+    if (this.#sirenSource) {
+      try {
+        this.#sirenSource.stop();
+      } catch {
+        // Ignore already stopped siren source
+      }
+      try {
+        this.#sirenSource.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+      this.#sirenSource = null;
+    }
+    if (this.#sirenFilter) {
+      try {
+        this.#sirenFilter.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+      this.#sirenFilter = null;
+    }
+    if (this.#sirenGain) {
+      try {
+        this.#sirenGain.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+      this.#sirenGain = null;
+    }
   }
 
   #startDroneLoop() {
