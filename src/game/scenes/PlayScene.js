@@ -1,6 +1,7 @@
 import * as Phaser from 'phaser';
 import { bioState, resetTransientBioState } from '../../bio/bioState.js';
 import { HorrorAudio } from '../audio/HorrorAudio.js';
+import { StalkerRig, ensureStalkerTextures } from '../entities/StalkerRig.js';
 import { gameState, resetGameState } from '../gameState.js';
 import {
   CELL_SIZE,
@@ -22,6 +23,7 @@ import {
   findSpawnPoint,
   hasLineOfSight,
   isAlcoveWorldPosition,
+  isSolidCell,
   pickRoamTargetIndex,
   resolveCircleGridCollision,
   worldToCol,
@@ -35,37 +37,43 @@ const KEY_TURN_SPEED = 2.1;
 const MOUSE_SENSITIVITY = 0.0026;
 const MAX_PITCH = 1.15;
 
-const OXYGEN_DRAIN_PER_SEC = 12.5; // 100 -> 0 in ~8s
-const OXYGEN_RECOVER_PER_SEC = 22.0;
+const OXYGEN_DRAIN_PER_SEC = 6.6; // 100 -> 0 in ~15.15s
+const OXYGEN_RECOVER_PER_SEC = 24.0; // 0 -> 100 in ~4.17s
 const FORCED_GASP_DURATION = 0.9;
 const BLINK_BLACKOUT_DURATION = 0.18;
 const STARTUP_GRACE_SECONDS = 3.0;
-const BREAKER_HOLD_SECONDS = 2.0;
+const BREAKER_HOLD_SECONDS = 5.0;
 const BREAKER_INTERACT_RANGE = 2.4;
 const EXIT_REACH_RANGE = 2.0;
 const CAMERA_PUNCH_DURATION = 0.12;
 const EXHALE_GASP_HOLD_THRESHOLD = 2.0;
 const POWER_NOTICE_DURATION = 3.0;
+const JUMPSCARE_DURATION = 1.5;
+
+const TEXTURE_BASE = `${import.meta.env.BASE_URL}assets/textures/`;
+const FACILITY_TEXTURES = [
+  ['concrete_dirty', `${TEXTURE_BASE}concrete_dirty.png`],
+  ['corridor_floor', `${TEXTURE_BASE}corridor_floor.png`],
+  ['dirty_floor', `${TEXTURE_BASE}dirty_floor.png`],
+  ['grunge_tile', `${TEXTURE_BASE}grunge_tile.png`],
+  ['rust_metal', `${TEXTURE_BASE}rust_metal.png`],
+];
 
 const BREATH_SPAM_WINDOW_MS = 1500;
 const BREATH_SPAM_THRESHOLD = 2; // > 2 toggles inside 1.5s triggers ragged breath
 
 const STALKER_PATROL_SPEED = 1.7;
+const STALKER_STALK_SPEED = 0.8;
+const STALKER_SEARCH_SPEED = 1.55;
 const STALKER_INVESTIGATE_SPEED = 2.45;
-const STALKER_CHASE_SPEED = 3.2;
+const STALKER_URGENT_SPEED = 2.75;
+const STALKER_CHASE_SPEED = 2.8;
 const STALKER_CAUGHT_DISTANCE = 1.05;
-
-const WALK_BODY_FRAMES = [
-  'stalker_walk_0',
-  'stalker_walk_1',
-  'stalker_walk_0',
-  'stalker_walk_2',
-];
-const WALK_EYE_FRAMES = [
-  'stalker_eyes_0',
-  'stalker_eyes_1',
-  'stalker_eyes_0',
-  'stalker_eyes_2',
+const SEARCH_OFFSETS = [
+  [2.0, 0],
+  [-2.0, 0],
+  [0, 2.0],
+  [0, -2.0],
 ];
 
 /**
@@ -78,8 +86,7 @@ export class PlayScene extends Phaser.Scene {
     this.world = null;
     this.flashlight = null;
     this.playerFillLight = null;
-    this.stalkerBody = null;
-    this.stalkerEyes = null;
+    this.stalkerRig = null;
     this.keys = null;
     this.horrorAudio = null;
     this.vignetteFilter = null;
@@ -121,10 +128,31 @@ export class PlayScene extends Phaser.Scene {
     this.stalkerSawAlcoveEntry = false;
     this.wasHiding = false;
     this.stalkerAnimPhase = 0;
-    this.stalkerFrameKey = '';
-    this.stalkerEyesKey = '';
+    this.stalkerTargetYaw = 0;
+    this.stalkerStalkTimer = 0;
+    this.stalkerStalkCooldown = 4.0;
+    this.stalkerJunctionPauseTimer = 0;
+    this.stalkerJunctionPauseCooldown = 3.0;
+    this.stalkerStareElapsed = 0;
+    this.stalkerBlinkEvent = false;
+    this.jumpscareTimer = 0;
+    this.jumpscareStartYaw = 0;
+    this.jumpscareStartPitch = 0;
+    this.jumpscareStalkerYaw = 0;
+    this.urgentInvestigate = false;
+    this.breakerPingTimer = 0;
+    this.wasRepairingBreaker = false;
+    this.chaseMemoryTimer = 0;
+    this.chaseHadLOS = false;
+    this.stalkerStuckTimer = 0;
+    this.timeSinceCloseEncounter = 0;
+    this.hearingRepathTimer = 0;
+    this.hasPatrolTarget = false;
+    this.searchPointCount = 0;
+    this.searchPointIndex = 0;
 
     this.roamNodes = [];
+    this.patrolCells = [];
     this.roamIndex = -1;
     this.activePath = createPathBuffer();
     this.pathCursor = 0;
@@ -134,8 +162,8 @@ export class PlayScene extends Phaser.Scene {
     this.breakers = [];
     this.breakersDone = 0;
     this.activeBreakerIndex = -1;
-    this.breakerHoldTimer = 0;
     this.breakerSparks = null;
+    this.corridorFixtures = [];
     this.exitDoor = null;
     this.powerNoticeTimer = 0;
     this.breathHoldDurationSec = 0;
@@ -151,6 +179,13 @@ export class PlayScene extends Phaser.Scene {
     this.stalkerSpawn = { x: 0, z: 0 };
     this.tempPos = { x: 0, z: 0 };
     this.investigateTarget = { x: 0, z: 0 };
+    this.lastKnownPlayerPos = { x: 0, z: 0 };
+    this.patrolTarget = { x: 0, z: 0 };
+    this.playerVel = { x: 0, z: 0 };
+    this.searchPoints = [
+      { x: 0, z: 0 },
+      { x: 0, z: 0 },
+    ];
     this.forwardVec = { x: 0, y: 0, z: -1 };
     this.audioInput = {
       mode: 'mock',
@@ -185,25 +220,15 @@ export class PlayScene extends Phaser.Scene {
     this.breathToggleTimes.fill(-9999);
     this.breathToggleHead = 0;
     this.breathToggleCount = 0;
-    this.stalkerState = 'PATROL';
-    this.stalkerInvestigateTimer = 0;
-    this.stalkerSearchTimer = 0;
-    this.stalkerLoseSightTimer = 0;
-    this.stalkerSawAlcoveEntry = false;
-    this.wasHiding = false;
-    this.stalkerAnimPhase = 0;
-    this.stalkerFrameKey = '';
-    this.stalkerEyesKey = '';
-    this.roamIndex = -1;
-    this.activePath.length = 0;
-    this.pathCursor = 0;
-    this.repathTimer = 0;
+    this.#resetStalkerAIState(0, 0);
     this.lastRetryTime = -1000;
     this.breakers = [];
+    this.patrolCells = [];
     this.breakersDone = 0;
     this.activeBreakerIndex = -1;
-    this.breakerHoldTimer = 0;
+    this.wasRepairingBreaker = false;
     this.breakerSparks = null;
+    this.corridorFixtures = [];
     this.exitDoor = null;
     this.powerNoticeTimer = 0;
     this.breathHoldDurationSec = 0;
@@ -215,16 +240,38 @@ export class PlayScene extends Phaser.Scene {
     this.longestHoldSec = 0;
   }
 
+  preload() {
+    this.load.on(
+      Phaser.Loader.Events.FILE_LOAD_ERROR,
+      this.#onAssetLoadError,
+      this,
+    );
+    for (let i = 0; i < FACILITY_TEXTURES.length; i += 1) {
+      const [key, url] = FACILITY_TEXTURES[i];
+      if (!this.textures.exists(key)) {
+        this.load.image(key, url);
+      }
+    }
+  }
+
   create() {
     const { width, height } = this.scale;
     this.hasWebGL = this.renderer.type === Phaser.WEBGL;
 
     this.#ensureProceduralTextures();
+    ensureStalkerTextures(this);
+    for (let i = 0; i < FACILITY_TEXTURES.length; i += 1) {
+      const tex = this.textures.get(FACILITY_TEXTURES[i][0]);
+      tex?.setFilter?.(Phaser.Textures.FilterMode.NEAREST);
+      tex?.setWrap?.(Phaser.Textures.WrapMode.REPEAT);
+    }
+
     this.horrorAudio = new HorrorAudio();
     const initialVolume = this.registry.get('masterVolume');
     this.horrorAudio.setMasterVolume(
       typeof initialVolume === 'number' ? initialVolume : 0.75,
     );
+    void this.horrorAudio.preloadAssets();
     this.prevBioMode = bioState.mode;
 
     if (this.hasWebGL) {
@@ -301,6 +348,19 @@ export class PlayScene extends Phaser.Scene {
       return;
     }
 
+    if (gameState.jumpscare) {
+      this.jumpscareTimer = Math.max(0, this.jumpscareTimer - dt);
+      this.#updateJumpscareSequence(time, dt);
+      if (this.jumpscareTimer <= 0) {
+        this.world.camera.rotationZ = 0;
+        this.flashlight?.setColor(0xffe4b5);
+        this.playerFillLight?.setColor(0x6688aa).setIntensity(0.7);
+        gameState.jumpscare = false;
+        this.#triggerCaught();
+      }
+      return;
+    }
+
     this.elapsedSeconds += dt;
     if (this.graceTimer > 0) {
       this.graceTimer = Math.max(0, this.graceTimer - dt);
@@ -342,6 +402,7 @@ export class PlayScene extends Phaser.Scene {
       this.stalkerPos.z,
     );
     this.#updateFlashlightAndFill(time, dt, preStalkerDist);
+    this.#updateCorridorFixtures(time);
     this.#updateAntiSpam(dt, time);
     this.#updateOxygenAndFilters(dt);
     this.#updateBlinkMechanic(dt);
@@ -350,8 +411,8 @@ export class PlayScene extends Phaser.Scene {
     if (gameState.escaped) return;
 
     const stalkerMoving = this.#updateStalkerAI(dt);
-    this.#updateStalkerAnimation(dt, stalkerMoving);
-    this.#updateStalkerBillboards();
+    this.#updateStalkerAnimation(dt, time, stalkerMoving);
+    this.stalkerRig?.setPosition(this.stalkerPos.x, this.stalkerPos.z);
 
     const stalkerDist = this.#distanceXZ(
       this.world.camera.x,
@@ -369,12 +430,14 @@ export class PlayScene extends Phaser.Scene {
       this.world.camera.z,
     );
 
+    const noisyOverride = bioState.isTalking || bioState.excessiveMotion;
     gameState.oxygen = this.oxygen;
     gameState.stalkerState = this.stalkerState;
     gameState.stalkerDistance = stalkerDist;
     gameState.forcedGaspActive = this.forcedGaspTimer > 0;
     gameState.isHiding = hiding;
-    gameState.heardAlert = this.heardAlertTimer > 0 && !silentBreath;
+    gameState.heardAlert =
+      this.heardAlertTimer > 0 && (!silentBreath || noisyOverride);
     gameState.raggedBreathAlert = this.raggedBreathTimer > 0;
     gameState.elapsedSeconds = this.elapsedSeconds;
     this.#syncRunStats();
@@ -388,16 +451,16 @@ export class PlayScene extends Phaser.Scene {
     this.audioInput.stalkerState = this.stalkerState;
     this.horrorAudio.update(delta, this.audioInput);
 
-    // Alcove safety: only catch inside an alcove if Stalker saw player enter or player made noise.
+    // Alcove safety: only catch inside an alcove if Stalker saw entry or player made noise.
     const canCatchInCurrentSpot =
-      !hiding || this.stalkerSawAlcoveEntry || !silentBreath;
+      !hiding || this.stalkerSawAlcoveEntry || !silentBreath || noisyOverride;
     if (
       this.graceTimer <= 0 &&
       this.stalkerState === 'CHASE' &&
       stalkerDist <= STALKER_CAUGHT_DISTANCE &&
       canCatchInCurrentSpot
     ) {
-      this.#triggerCaught();
+      this.#triggerJumpscare();
     }
   }
 
@@ -463,11 +526,12 @@ export class PlayScene extends Phaser.Scene {
     this.breathToggleCount = 0;
 
     this.activeBreakerIndex = -1;
-    this.breakerHoldTimer = 0;
+    this.wasRepairingBreaker = false;
     this.breakersDone = 0;
     for (let i = 0; i < this.breakers.length; i += 1) {
       const b = this.breakers[i];
       b.activated = false;
+      b.progress = 0;
       b.flashTimer = 0;
       b.indicator.setTint(0xef4444);
       b.light.setColor(0xef4444).setIntensity(1.4);
@@ -481,33 +545,21 @@ export class PlayScene extends Phaser.Scene {
       this.exitDoor.light.setColor(0xef4444).setRadius(6.5).setIntensity(1.6);
     }
 
-    this.stalkerPos.x = this.stalkerSpawn.x;
-    this.stalkerPos.z = this.stalkerSpawn.z;
-    this.stalkerState = 'PATROL';
-    this.stalkerInvestigateTimer = 0;
-    this.stalkerSearchTimer = 0;
-    this.stalkerLoseSightTimer = 0;
-    this.stalkerSawAlcoveEntry = false;
-    this.wasHiding = false;
-    this.stalkerAnimPhase = 0;
-    this.investigateTarget.x = this.stalkerSpawn.x;
-    this.investigateTarget.z = this.stalkerSpawn.z;
-    this.roamIndex = -1;
-    this.activePath.length = 0;
-    this.pathCursor = 0;
-    this.repathTimer = 0;
+    this.#resetStalkerAIState(this.stalkerSpawn.x, this.stalkerSpawn.z);
 
+    this.world.camera.rotationZ = 0;
     this.world.camera.setPosition(
       this.playerSpawn.x,
       EYE_HEIGHT,
       this.playerSpawn.z,
     );
+    this.flashlight?.setColor(0xffe4b5);
+    this.playerFillLight?.setColor(0x6688aa).setIntensity(0.7);
     this.#updateCameraOrientation();
     this.#updateFlashlightAndFill(0, 0, 20);
-    this.#assignStalkerTextures('stalker_walk_0', 'stalker_eyes_0');
-    this.stalkerBody.setRotation(0);
-    this.stalkerEyes.setRotation(0);
-    this.#updateStalkerBillboards();
+    this.stalkerRig?.setPosition(this.stalkerSpawn.x, this.stalkerSpawn.z);
+    this.stalkerRig?.setYawImmediate(0);
+    this.stalkerRig?.updatePose('PATROL', 0, 0.016, 0, 0, false);
     this.#updateCompassTelemetry();
 
     if (this.blinkOverlay) {
@@ -526,30 +578,31 @@ export class PlayScene extends Phaser.Scene {
       this.blurFilter.setActive(false);
     }
 
-    this.horrorAudio?.setPaused(false);
     this.horrorAudio?.reset();
     this.game?.events?.emit('run-restarted');
   }
 
   #createWorld3D(width, height) {
     const world = this.add.world3D(width / 2, height / 2, width, height);
-    world.setBackgroundColor(0x060910);
-    world.setAmbientColor(0x222a3a);
-    world.setFog(0x060910, 4, 20);
+    world.setBackgroundColor(0x05070c);
+    world.setAmbientColor(0x1b2230);
+    world.setFog(0x05070c, 3.2, 16.5);
     world.setGlow(2.0, 1.2, 0.25);
-    world.setTiledLights(16);
+    world.setTiledLights(12);
 
     // Generous near plane avoids depth-buffer z-fighting on corridor walls and decals.
     world.camera.setPerspective(62, 0.18, 45);
 
     // Floor & ceiling planes (ceiling rotated 180 deg on X so its visible face points down).
     world
-      .addPlane(0, 0, 0, WORLD_WIDTH, WORLD_DEPTH, 'ps1-floor')
-      .setTextureRepeat(GRID_COLS, GRID_ROWS);
-    world
-      .addPlane(0, WALL_HEIGHT, 0, WORLD_WIDTH, WORLD_DEPTH, 'ps1-ceiling')
+      .addPlane(0, 0, 0, WORLD_WIDTH, WORLD_DEPTH, 'corridor_floor')
       .setTextureRepeat(GRID_COLS, GRID_ROWS)
-      .setRotation(Math.PI, 0, 0);
+      .setTint(0xc8d0da);
+    world
+      .addPlane(0, WALL_HEIGHT, 0, WORLD_WIDTH, WORLD_DEPTH, 'grunge_tile')
+      .setTextureRepeat(GRID_COLS, GRID_ROWS)
+      .setRotation(Math.PI, 0, 0)
+      .setTint(0x6e7884);
 
     // Build walls, pillars, and dark-metal hiding alcoves from the 18x18 grid.
     for (let row = 0; row < GRID_ROWS; row += 1) {
@@ -559,61 +612,58 @@ export class PlayScene extends Phaser.Scene {
 
         const wx = cellToWorldX(col);
         const wz = cellToWorldZ(row);
-        const textureKey = ch === 'M' ? 'ps1-metal' : 'ps1-wall';
-        world.addBox(
-          wx,
-          WALL_HEIGHT * 0.5,
-          wz,
-          CELL_SIZE,
-          WALL_HEIGHT,
-          CELL_SIZE,
-          textureKey,
-        );
+        const isAlcoveWall = ch === 'M';
+        world
+          .addBox(
+            wx,
+            WALL_HEIGHT * 0.5,
+            wz,
+            CELL_SIZE,
+            WALL_HEIGHT,
+            CELL_SIZE,
+            isAlcoveWall ? 'grunge_tile' : 'concrete_dirty',
+          )
+          .setTextureRepeat(1, 1.6)
+          .setTint(isAlcoveWall ? 0x627080 : 0x8e99a6);
       }
     }
 
-    // Grime decals at central hub and wing intersections.
-    world.addDecal(
-      cellToWorldX(8),
-      0,
-      cellToWorldZ(8),
-      0,
-      1,
-      0,
-      1.8,
-      'ps1-decal-grime',
-      null,
-      0.4,
-    );
-    world.addDecal(
-      cellToWorldX(4),
-      0,
-      cellToWorldZ(5),
-      0,
-      1,
-      0,
-      1.5,
-      'ps1-decal-grime',
-      null,
-      1.8,
-    );
-    world.addDecal(
-      cellToWorldX(13),
-      0,
-      cellToWorldZ(11),
-      0,
-      1,
-      0,
-      1.6,
-      'ps1-decal-grime',
-      null,
-      2.4,
-    );
+    // Damp dirty_floor patches and dark grime decals across junctions & damp wings.
+    const dampPatches = [
+      { col: 8, row: 8, size: 2.3, rot: 0.4 },
+      { col: 4, row: 5, size: 1.9, rot: 1.8 },
+      { col: 13, row: 11, size: 2.0, rot: 2.4 },
+      { col: 2, row: 13, size: 1.8, rot: 0.9 },
+      { col: 14, row: 4, size: 1.7, rot: 2.1 },
+    ];
+    for (let i = 0; i < dampPatches.length; i += 1) {
+      const dp = dampPatches[i];
+      const dx = cellToWorldX(dp.col);
+      const dz = cellToWorldZ(dp.row);
+      world
+        .addDecal(dx, 0, dz, 0, 1, 0, dp.size, 'dirty_floor', null, dp.rot)
+        .setTint(0x6c756c);
+      world.addDecal(
+        dx + 0.18,
+        0,
+        dz - 0.15,
+        0,
+        1,
+        0,
+        dp.size * 0.72,
+        'ps1-decal-grime',
+        null,
+        dp.rot + 0.7,
+      );
+    }
 
-    // 6 hiding alcove warning decals + dim cyan sanctuary lights.
+    // 6 hiding alcove warning decals, damp alcove floors, & dim cyan sanctuary lights.
     const alcoves = createAlcoveLightCoords();
     for (let i = 0; i < alcoves.length; i += 1) {
       const al = alcoves[i];
+      world
+        .addDecal(al.x, 0, al.z, 0, 1, 0, 1.9, 'dirty_floor', null, i * 0.8)
+        .setTint(0x657065);
       world.addDecal(
         al.doorX,
         0,
@@ -626,19 +676,53 @@ export class PlayScene extends Phaser.Scene {
         null,
         al.doorHorizontal ? Math.PI * 0.5 : 0,
       );
-      world.addLight(al.x, WALL_HEIGHT - 0.55, al.z, 4.5, 0x3b667a, 0.9);
+      world.addLight(al.x, WALL_HEIGHT - 0.55, al.z, 4.0, 0x3b667a, 0.9);
     }
 
-    // Emergency corridor point lights + unlit glowing ceiling bulbs.
+    // Emergency corridor point lights + rust_metal fluorescent tube housings.
     const corridorLights = createCorridorLightCoords();
+    this.corridorFixtures = [];
     for (let i = 0; i < corridorLights.length; i += 1) {
       const cl = corridorLights[i];
-      world.addLight(cl.x, WALL_HEIGHT - 0.35, cl.z, 8, cl.color, 1.3);
+      const light = world.addLight(
+        cl.x,
+        WALL_HEIGHT - 0.35,
+        cl.z,
+        6.5,
+        cl.color,
+        1.3,
+      );
+      const alongX = i % 2 === 1;
       world
-        .addBox(cl.x, WALL_HEIGHT - 0.06, cl.z, 0.28, 0.08, 0.28)
+        .addBox(
+          cl.x,
+          WALL_HEIGHT - 0.03,
+          cl.z,
+          alongX ? 1.15 : 0.22,
+          0.06,
+          alongX ? 0.22 : 1.15,
+          'rust_metal',
+        )
+        .setTint(0x64748b);
+      const tubeMesh = world
+        .addBox(
+          cl.x,
+          WALL_HEIGHT - 0.075,
+          cl.z,
+          alongX ? 0.96 : 0.09,
+          0.045,
+          alongX ? 0.09 : 0.96,
+        )
         .setTint(cl.color)
         .setLighting(false)
-        .setGlow(0.8);
+        .setGlow(0.85);
+      this.corridorFixtures.push({
+        light,
+        tubeMesh,
+        baseIntensity: 1.3,
+        flicker: i === 0 || i === 4,
+        seed: i * 1.9 + 0.7,
+      });
     }
 
     // 3 Circuit Breakers mounted onto adjacent walls.
@@ -659,9 +743,23 @@ export class PlayScene extends Phaser.Scene {
           mountedXAxis ? 0.28 : 0.56,
           0.78,
           mountedXAxis ? 0.56 : 0.28,
-          'ps1-metal',
+          'rust_metal',
         )
-        .setTint(0x94a3b8);
+        .setTint(0xb0b8c2);
+
+      // Vertical conduit drop feeding the breaker housing cleanly from the ceiling.
+      world
+        .addCylinder(
+          bx - cfg.wallDx * 0.04,
+          2.47,
+          bz - cfg.wallDz * 0.04,
+          0.045,
+          1.46,
+          'rust_metal',
+          null,
+          8,
+        )
+        .setTint(0x88929e);
 
       const indX = bx - cfg.wallDx * 0.16;
       const indZ = bz - cfg.wallDz * 0.16;
@@ -689,6 +787,7 @@ export class PlayScene extends Phaser.Scene {
 
       this.breakers.push({
         id: cfg.id,
+        label: `BREAKER ${cfg.id}`,
         x: cfg.x,
         z: cfg.z,
         mountX: indX,
@@ -696,6 +795,7 @@ export class PlayScene extends Phaser.Scene {
         col: cfg.col,
         row: cfg.row,
         activated: false,
+        progress: 0,
         flashTimer: 0,
         indicator,
         light,
@@ -735,9 +835,11 @@ export class PlayScene extends Phaser.Scene {
         exitOnX ? 0.3 : 1.85,
         WALL_HEIGHT - 0.05,
         exitOnX ? 1.85 : 0.3,
-        'ps1-metal',
+        'rust_metal',
       )
-      .setTint(0xcbd5e1);
+      .setTint(0xb8c0cc);
+
+    this.#createFacilityClutter(world, alcoves, exitCfg);
 
     const statusBar = world
       .addBox(
@@ -797,32 +899,209 @@ export class PlayScene extends Phaser.Scene {
       0.7,
     );
 
-    // Animated Stalker billboards + dynamic roam nodes.
-    const stalkerSpawn = findSpawnPoint('S');
-    this.stalkerSpawn.x = stalkerSpawn.x;
-    this.stalkerSpawn.z = stalkerSpawn.z;
-    this.stalkerPos.x = stalkerSpawn.x;
-    this.stalkerPos.z = stalkerSpawn.z;
+    // Articulated PS1 Stalker rig + central out-of-LOS start + tethered patrol pool.
+    const centralX = cellToWorldX(8);
+    const centralZ = cellToWorldZ(9);
+    const fallbackSpawn = findSpawnPoint('S');
+    const useCentral =
+      !isSolidCell(8, 9) &&
+      !hasLineOfSight(playerSpawn.x, playerSpawn.z, centralX, centralZ);
+    const stalkerSpawnX = useCentral ? centralX : fallbackSpawn.x;
+    const stalkerSpawnZ = useCentral ? centralZ : fallbackSpawn.z;
+
+    this.stalkerSpawn.x = stalkerSpawnX;
+    this.stalkerSpawn.z = stalkerSpawnZ;
+    this.stalkerPos.x = stalkerSpawnX;
+    this.stalkerPos.z = stalkerSpawnZ;
     this.roamNodes = createRoamNodes();
     this.roamIndex = -1;
 
-    this.stalkerBody = world
-      .addBillboard(stalkerSpawn.x, 0, stalkerSpawn.z, 'stalker_walk_0')
-      .setSize(1.25, 2.35);
+    this.patrolCells = [];
+    for (let row = 0; row < GRID_ROWS; row += 1) {
+      for (let col = 0; col < GRID_COLS; col += 1) {
+        if (!isSolidCell(col, row) && FACILITY_GRID[row][col] !== 'A') {
+          this.patrolCells.push({
+            x: cellToWorldX(col),
+            z: cellToWorldZ(row),
+          });
+        }
+      }
+    }
 
-    this.stalkerEyes = world
-      .addBillboard(stalkerSpawn.x, 0, stalkerSpawn.z, 'stalker_eyes_0')
-      .setSize(1.25, 2.35)
-      .setLighting(false)
-      .setBlendMode('ADD')
-      .setGlow(1.0);
-
-    this.stalkerFrameKey = 'stalker_walk_0';
-    this.stalkerEyesKey = 'stalker_eyes_0';
+    this.stalkerRig = new StalkerRig(world, stalkerSpawnX, stalkerSpawnZ);
+    this.stalkerRig.setYawImmediate(0);
+    this.stalkerRig.updatePose('PATROL', 0, 0.016, 0, 0, false);
 
     this.#updateFlashlightAndFill(0, 0, 20);
-    this.#updateStalkerBillboards();
     this.#updateCompassTelemetry();
+  }
+
+  #createFacilityClutter(world, alcoves, exitCfg) {
+    // 1. Overhead rust_metal conduit pipes running beneath the 3.2m ceiling (zero floor collision).
+    const pipeY = WALL_HEIGHT - 0.13;
+    const spanLen = (GRID_COLS - 2) * CELL_SIZE;
+    const xPipeRows = [5, 11];
+    for (let i = 0; i < xPipeRows.length; i += 1) {
+      const pz = cellToWorldZ(xPipeRows[i]) - 0.35;
+      world
+        .addCylinder(0, pipeY, pz, 0.075, spanLen, 'rust_metal', null, 8)
+        .setRotation(0, 0, Math.PI * 0.5)
+        .setTextureRepeat(1, 10)
+        .setTint(0x9ca3af);
+      world
+        .addCylinder(
+          0,
+          pipeY + 0.02,
+          pz + 0.18,
+          0.045,
+          spanLen,
+          'rust_metal',
+          null,
+          8,
+        )
+        .setRotation(0, 0, Math.PI * 0.5)
+        .setTextureRepeat(1, 12)
+        .setTint(0x7c8490);
+    }
+
+    const zPipeCols = [4, 13];
+    for (let i = 0; i < zPipeCols.length; i += 1) {
+      const px = cellToWorldX(zPipeCols[i]) + 0.35;
+      world
+        .addCylinder(px, pipeY - 0.05, 0, 0.065, spanLen, 'rust_metal', null, 8)
+        .setRotation(Math.PI * 0.5, 0, 0)
+        .setTextureRepeat(1, 10)
+        .setTint(0x9ca3af);
+    }
+
+    // 2. Interior pillar baseboard collars & wall pilasters (merged horizontal runs avoid z-fighting).
+    for (let row = 3; row <= 14; row += 1) {
+      let col = 2;
+      while (col <= 15) {
+        if (FACILITY_GRID[row][col] !== '#') {
+          col += 1;
+          continue;
+        }
+        const startCol = col;
+        while (col + 1 <= 15 && FACILITY_GRID[row][col + 1] === '#') {
+          col += 1;
+        }
+        const endCol = col;
+        const runCols = endCol - startCol + 1;
+        const centerX = (cellToWorldX(startCol) + cellToWorldX(endCol)) * 0.5;
+        const wz = cellToWorldZ(row);
+        const spanW = runCols * CELL_SIZE + 0.05;
+
+        world
+          .addBox(centerX, 0.08, wz, spanW, 0.16, 2.05, 'rust_metal')
+          .setTextureRepeat(2 * runCols, 0.25)
+          .setTint(0x7d8590);
+        world
+          .addBox(
+            centerX,
+            WALL_HEIGHT - 0.06,
+            wz,
+            spanW,
+            0.12,
+            2.05,
+            'rust_metal',
+          )
+          .setTextureRepeat(2 * runCols, 0.25)
+          .setTint(0x707884);
+
+        for (let c = startCol; c <= endCol; c += 1) {
+          if ((c === 6 || c === 11) && row % 2 === 0) {
+            const wx = cellToWorldX(c);
+            world
+              .addBox(wx, WALL_HEIGHT * 0.5, wz, 2.04, 3.14, 0.24, 'rust_metal')
+              .setTextureRepeat(1, 2)
+              .setTint(0x88909c);
+            world
+              .addBox(wx, WALL_HEIGHT * 0.5, wz, 0.24, 3.14, 2.04, 'rust_metal')
+              .setTextureRepeat(1, 2)
+              .setTint(0x88909c);
+          }
+        }
+        col += 1;
+      }
+    }
+
+    // 3. Overhead metal header beams framing each hiding alcove doorway & Exit Airlock.
+    for (let i = 0; i < alcoves.length; i += 1) {
+      const al = alcoves[i];
+      const beamX = (al.x + al.doorX) * 0.5;
+      const beamZ = (al.z + al.doorZ) * 0.5;
+      world
+        .addBox(
+          beamX,
+          2.84,
+          beamZ,
+          al.doorHorizontal ? 0.24 : 1.96,
+          0.68,
+          al.doorHorizontal ? 1.96 : 0.24,
+          'rust_metal',
+        )
+        .setTextureRepeat(1.5, 0.5)
+        .setTint(0x7c8694);
+    }
+
+    const exitOnX = exitCfg.wallDx !== 0;
+    world
+      .addBox(
+        exitCfg.x + exitCfg.wallDx * 0.72,
+        2.84,
+        exitCfg.z + exitCfg.wallDz * 0.72,
+        exitOnX ? 0.28 : 1.96,
+        0.68,
+        exitOnX ? 1.96 : 0.28,
+        'rust_metal',
+      )
+      .setTextureRepeat(1.5, 0.5)
+      .setTint(0x9aa4b2);
+
+    // 4. Two dead broken fluorescent tube housings in outer patrol wings (zero extra lights).
+    const deadTubes = [
+      { col: 2, row: 2, alongX: true },
+      { col: 15, row: 14, alongX: false },
+    ];
+    for (let i = 0; i < deadTubes.length; i += 1) {
+      const dt = deadTubes[i];
+      const tx = cellToWorldX(dt.col);
+      const tz = cellToWorldZ(dt.row);
+      world
+        .addBox(
+          tx,
+          WALL_HEIGHT - 0.03,
+          tz,
+          dt.alongX ? 1.15 : 0.22,
+          0.06,
+          dt.alongX ? 0.22 : 1.15,
+          'rust_metal',
+        )
+        .setTint(0x525a66);
+      world
+        .addBox(
+          tx,
+          WALL_HEIGHT - 0.075,
+          tz,
+          dt.alongX ? 0.96 : 0.09,
+          0.045,
+          dt.alongX ? 0.09 : 0.96,
+        )
+        .setTint(0x1f2630);
+    }
+  }
+
+  #updateCorridorFixtures(time) {
+    for (let i = 0; i < this.corridorFixtures.length; i += 1) {
+      const fx = this.corridorFixtures[i];
+      if (!fx.flicker) continue;
+      const w =
+        Math.sin(time * 0.023 + fx.seed) * Math.cos(time * 0.061 + fx.seed);
+      const factor = w < -0.68 ? 0.22 : w < -0.45 ? 0.55 : 1.0;
+      fx.light.setIntensity(fx.baseIntensity * factor);
+      fx.tubeMesh.setGlow(0.85 * factor);
+    }
   }
 
   #createVisorFilters() {
@@ -886,6 +1165,8 @@ export class PlayScene extends Phaser.Scene {
       (this.keys.D.isDown ? 1 : 0) - (this.keys.A.isDown ? 1 : 0);
 
     if (forwardInput === 0 && rightInput === 0) {
+      this.playerVel.x = 0;
+      this.playerVel.z = 0;
       this.world.camera.y = Phaser.Math.Linear(
         this.world.camera.y,
         EYE_HEIGHT,
@@ -894,6 +1175,8 @@ export class PlayScene extends Phaser.Scene {
       return;
     }
 
+    const prevX = this.world.camera.x;
+    const prevZ = this.world.camera.z;
     const norm = forwardInput !== 0 && rightInput !== 0 ? Math.SQRT1_2 : 1;
     const step = PLAYER_SPEED * dt * norm;
 
@@ -920,6 +1203,14 @@ export class PlayScene extends Phaser.Scene {
       this.tempPos,
     );
     this.world.camera.z = this.tempPos.z;
+
+    if (dt > 0.0001) {
+      this.playerVel.x = (this.world.camera.x - prevX) / dt;
+      this.playerVel.z = (this.world.camera.z - prevZ) / dt;
+    } else {
+      this.playerVel.x = 0;
+      this.playerVel.z = 0;
+    }
 
     this.walkPhase += dt * 10.5;
     const silentHold =
@@ -1103,6 +1394,7 @@ export class PlayScene extends Phaser.Scene {
     if (!blinkTriggered) return;
 
     this.totalBlinks += 1;
+    this.stalkerBlinkEvent = true;
     this.blinkDarkTimer = BLINK_BLACKOUT_DURATION;
     if (this.blinkOverlay) {
       this.blinkOverlay.setVisible(true);
@@ -1145,6 +1437,12 @@ export class PlayScene extends Phaser.Scene {
           this.stalkerPos.z = this.tempPos.z;
         }
         this.pathCursor = 0;
+        if (this.urgentInvestigate && this.stalkerState === 'INVESTIGATE') {
+          this.#computePathTo(
+            this.investigateTarget.x,
+            this.investigateTarget.z,
+          );
+        }
       }
     }
   }
@@ -1175,27 +1473,45 @@ export class PlayScene extends Phaser.Scene {
 
     if (nearIdx === -1) {
       this.activeBreakerIndex = -1;
-      this.breakerHoldTimer = 0;
+      this.breakerPingTimer = 0;
+      this.wasRepairingBreaker = false;
       gameState.interactPrompt = '';
       gameState.interactProgress = 0;
     } else {
+      const b = this.breakers[nearIdx];
       if (this.activeBreakerIndex !== nearIdx) {
         this.activeBreakerIndex = nearIdx;
-        this.breakerHoldTimer = 0;
+        this.breakerPingTimer = 0;
+        this.wasRepairingBreaker = false;
       }
       gameState.interactPrompt = 'Hold E to Restore Power';
       if (this.keys.E.isDown) {
-        this.breakerHoldTimer += dt;
+        if (!this.wasRepairingBreaker) {
+          this.wasRepairingBreaker = true;
+          this.breakerPingTimer = 0;
+          this.#alertStalkerToBreaker(b, false);
+        } else {
+          this.breakerPingTimer += dt;
+          if (this.breakerPingTimer >= 0.8) {
+            this.breakerPingTimer = 0;
+            this.#alertStalkerToBreaker(b, false);
+          }
+        }
+        b.progress = Math.min(BREAKER_HOLD_SECONDS, b.progress + dt);
         gameState.interactProgress = Math.min(
           1,
-          this.breakerHoldTimer / BREAKER_HOLD_SECONDS,
+          b.progress / BREAKER_HOLD_SECONDS,
         );
-        if (this.breakerHoldTimer >= BREAKER_HOLD_SECONDS) {
+        if (b.progress >= BREAKER_HOLD_SECONDS) {
           this.#activateBreaker(nearIdx);
         }
       } else {
-        this.breakerHoldTimer = 0;
-        gameState.interactProgress = 0;
+        this.wasRepairingBreaker = false;
+        this.breakerPingTimer = 0;
+        gameState.interactProgress = Math.min(
+          1,
+          b.progress / BREAKER_HOLD_SECONDS,
+        );
       }
     }
 
@@ -1223,6 +1539,7 @@ export class PlayScene extends Phaser.Scene {
     if (!b || b.activated) return;
 
     b.activated = true;
+    b.progress = BREAKER_HOLD_SECONDS;
     b.flashTimer = 0.35;
     b.indicator.setTint(0x22c55e);
     b.light.setColor(0x22c55e).setIntensity(4.2);
@@ -1230,7 +1547,7 @@ export class PlayScene extends Phaser.Scene {
 
     this.breakersDone += 1;
     this.activeBreakerIndex = -1;
-    this.breakerHoldTimer = 0;
+    this.wasRepairingBreaker = false;
     gameState.breakersDone = this.breakersDone;
     gameState.interactPrompt = '';
     gameState.interactProgress = 0;
@@ -1245,17 +1562,91 @@ export class PlayScene extends Phaser.Scene {
       this.powerNoticeTimer = POWER_NOTICE_DURATION;
       gameState.powerNotice = 'POWER RESTORED: REACH SECTOR EXIT';
       this.horrorAudio.playPowerSurgeHum();
+      this.breakerPingTimer = 0;
+      this.#triggerExitIntercept(b);
+      return;
     }
 
-    // Loud breaker clank draws Stalker to investigate that wing.
-    this.heardAlertTimer = 2.4;
-    this.investigateTarget.x = b.x;
-    this.investigateTarget.z = b.z;
-    this.stalkerInvestigateTimer = 7.0;
-    if (this.stalkerState !== 'CHASE') {
-      this.stalkerState = 'INVESTIGATE';
+    // Loud breaker clank draws Stalker urgently to investigate that wing.
+    this.breakerPingTimer = 0;
+    this.#alertStalkerToBreaker(b, true);
+  }
+
+  #triggerExitIntercept(breaker) {
+    if (!this.exitDoor || !breaker) {
+      this.#alertStalkerToBreaker(breaker, true);
+      return;
     }
-    this.#computePathTo(b.x, b.z);
+
+    const exitX = this.exitDoor.x;
+    const exitZ = this.exitDoor.z;
+    const distToExit = this.#distanceXZ(breaker.x, breaker.z, exitX, exitZ);
+    let targetX = breaker.x;
+    let targetZ = breaker.z;
+
+    if (distToExit > 10.0 && this.patrolCells.length > 0) {
+      const midX = (breaker.x + exitX) * 0.5;
+      const midZ = (breaker.z + exitZ) * 0.5;
+      let bestScore = Infinity;
+      for (let i = 0; i < this.patrolCells.length; i += 1) {
+        const cell = this.patrolCells[i];
+        const dExit = this.#distanceXZ(cell.x, cell.z, exitX, exitZ);
+        if (dExit < 4.0 || dExit > 14.0) continue;
+        const dMid = this.#distanceXZ(cell.x, cell.z, midX, midZ);
+        if (dMid < bestScore) {
+          bestScore = dMid;
+          targetX = cell.x;
+          targetZ = cell.z;
+        }
+      }
+    }
+
+    this.#alertStalkerToPosition(targetX, targetZ, true, 9.0);
+  }
+
+  #alertStalkerToBreaker(breaker, isActivation) {
+    if (!breaker) {
+      return;
+    }
+    this.#alertStalkerToPosition(
+      breaker.x,
+      breaker.z,
+      isActivation,
+      isActivation ? 7.5 : 6.0,
+    );
+  }
+
+  #alertStalkerToPosition(targetX, targetZ, isActivation, investigateSec) {
+    if (this.graceTimer > 0) {
+      this.graceTimer = 0;
+    }
+
+    this.heardAlertTimer = Math.max(
+      this.heardAlertTimer,
+      isActivation ? 2.6 : 1.6,
+    );
+    if (this.stalkerState === 'CHASE') {
+      return;
+    }
+
+    const sameUrgentTarget =
+      !isActivation &&
+      this.urgentInvestigate &&
+      this.stalkerState === 'INVESTIGATE' &&
+      Math.abs(this.investigateTarget.x - targetX) < 0.05 &&
+      Math.abs(this.investigateTarget.z - targetZ) < 0.05 &&
+      this.pathCursor < this.activePath.length;
+
+    this.urgentInvestigate = true;
+    this.investigateTarget.x = targetX;
+    this.investigateTarget.z = targetZ;
+    this.stalkerInvestigateTimer = investigateSec;
+    this.stalkerJunctionPauseTimer = 0;
+    this.stalkerState = 'INVESTIGATE';
+
+    if (!sameUrgentTarget) {
+      this.#computePathTo(targetX, targetZ);
+    }
   }
 
   #updateCompassTelemetry() {
@@ -1275,7 +1666,7 @@ export class PlayScene extends Phaser.Scene {
           minDist = d;
           targetX = b.x;
           targetZ = b.z;
-          label = `BREAKER ${b.id}`;
+          label = b.label;
         }
       }
     }
@@ -1299,6 +1690,34 @@ export class PlayScene extends Phaser.Scene {
     const sz = this.stalkerPos.z;
     const dist = this.#distanceXZ(px, pz, sx, sz);
 
+    const blinkedThisStep = this.stalkerBlinkEvent;
+    this.stalkerBlinkEvent = false;
+
+    if (this.stalkerStalkCooldown > 0) {
+      this.stalkerStalkCooldown = Math.max(0, this.stalkerStalkCooldown - dt);
+    }
+    if (this.stalkerJunctionPauseCooldown > 0) {
+      this.stalkerJunctionPauseCooldown = Math.max(
+        0,
+        this.stalkerJunctionPauseCooldown - dt,
+      );
+    }
+    if (this.stalkerJunctionPauseTimer > 0) {
+      this.stalkerJunctionPauseTimer = Math.max(
+        0,
+        this.stalkerJunctionPauseTimer - dt,
+      );
+    }
+    if (this.hearingRepathTimer > 0) {
+      this.hearingRepathTimer = Math.max(0, this.hearingRepathTimer - dt);
+    }
+
+    const speedMult = 1 + this.breakersDone * 0.04;
+    const chaseSpeed = Math.min(
+      PLAYER_SPEED * 0.85,
+      STALKER_CHASE_SPEED * speedMult,
+    );
+
     const silentBreath =
       bioState.isHoldingBreath &&
       this.forcedGaspTimer <= 0 &&
@@ -1320,7 +1739,13 @@ export class PlayScene extends Phaser.Scene {
 
     if (this.graceTimer > 0) {
       this.stalkerState = 'PATROL';
-      return this.#updateRoamPatrol(dt, px, pz);
+      return this.#updateRoamPatrol(dt, px, pz, dist, speedMult);
+    }
+
+    if (dist < 9.0) {
+      this.timeSinceCloseEncounter = 0;
+    } else {
+      this.timeSinceCloseEncounter += dt;
     }
 
     const loudGasp =
@@ -1339,58 +1764,160 @@ export class PlayScene extends Phaser.Scene {
       this.keys.UP.isDown ||
       this.keys.DOWN.isDown;
 
-    // Hearing detection: silentBreath silences normal breathing & footsteps, not ragged/forced gasps.
-    if (!silentBreath && (loudGasp || loudTalk || flinch)) {
-      const alertRange = loudGasp ? 22 : loudTalk ? 16 : 13;
+    const hidingSilent = hiding && silentBreath && !loudTalk && !flinch;
+    const closeSoundHeard =
+      dist <= 6.5 && !hidingSilent && (!silentBreath || loudTalk || flinch);
+
+    // Hearing detection: silentBreath silences normal breathing & steps, not talking, flinches, or gasps.
+    const noisyBreath = !silentBreath && loudGasp;
+    if (noisyBreath || loudTalk || flinch) {
+      const alertRange = noisyBreath ? 22 : loudTalk ? 16 : 13;
       if (dist <= alertRange) {
         this.heardAlertTimer = 2.0;
         this.investigateTarget.x = px;
         this.investigateTarget.z = pz;
         this.stalkerInvestigateTimer = 6.5;
+        this.stalkerJunctionPauseTimer = 0;
         if (hiding) {
           this.stalkerSawAlcoveEntry = true;
         }
-        if (loudGasp && dist <= 10 && hasLineOfSight(sx, sz, px, pz)) {
+        if (noisyBreath && dist <= 10 && hasLineOfSight(sx, sz, px, pz)) {
+          if (this.stalkerState !== 'CHASE') {
+            this.horrorAudio.playBoneCrack(Math.max(0.25, 1 - dist / 16));
+          }
           this.stalkerState = 'CHASE';
-          this.stalkerLoseSightTimer = 2.6;
+          this.urgentInvestigate = false;
+          this.lastKnownPlayerPos.x = px;
+          this.lastKnownPlayerPos.z = pz;
+          this.chaseMemoryTimer = 3.0;
+          this.chaseHadLOS = true;
+          this.stalkerStuckTimer = 0;
         } else if (this.stalkerState !== 'CHASE') {
           this.stalkerState = 'INVESTIGATE';
         }
         this.#computePathTo(px, pz);
       }
-    } else if (!silentBreath && movingNow && !hiding && dist <= 5.5) {
-      if (this.stalkerState === 'PATROL' || this.stalkerState === 'SEARCH') {
-        this.heardAlertTimer = 1.4;
-        this.stalkerState = 'INVESTIGATE';
-        this.investigateTarget.x = px;
-        this.investigateTarget.z = pz;
-        this.stalkerInvestigateTimer = 4.5;
-        this.#computePathTo(px, pz);
+    } else if (!silentBreath) {
+      const breathRange = movingNow && !hiding ? 11.0 : 7.0;
+      if (dist <= breathRange) {
+        if (hiding) {
+          this.stalkerSawAlcoveEntry = true;
+        }
+        if (
+          this.stalkerState === 'PATROL' ||
+          this.stalkerState === 'STALK' ||
+          (this.stalkerState === 'INVESTIGATE' &&
+            !this.urgentInvestigate &&
+            this.hearingRepathTimer <= 0)
+        ) {
+          this.heardAlertTimer = 1.4;
+          this.stalkerState = 'INVESTIGATE';
+          this.stalkerJunctionPauseTimer = 0;
+          this.investigateTarget.x = px;
+          this.investigateTarget.z = pz;
+          this.stalkerInvestigateTimer = 4.8;
+          this.hearingRepathTimer = 0.5;
+          this.#computePathTo(px, pz);
+        }
       }
     }
 
-    // Visual sight check: separated from hearing.
+    // Visual sight check: separated from hearing, plus mid-range STALK corner-peek trigger.
+    const hasLOS = dist <= 13.5 && hasLineOfSight(sx, sz, px, pz);
+    if (
+      !this.urgentInvestigate &&
+      (this.stalkerState === 'PATROL' || this.stalkerState === 'INVESTIGATE') &&
+      this.stalkerStalkCooldown <= 0 &&
+      !(hiding && silentBreath) &&
+      dist >= 6.5 &&
+      dist <= 13.5 &&
+      hasLOS
+    ) {
+      this.stalkerState = 'STALK';
+      this.stalkerStalkTimer = 1.6 + Math.random() * 0.8;
+      this.stalkerStalkCooldown = 14.0;
+      this.stalkerStareElapsed = 0;
+      this.stalkerJunctionPauseTimer = 0;
+      this.investigateTarget.x = px;
+      this.investigateTarget.z = pz;
+      this.horrorAudio.playBoneCrack(Math.max(0.25, 1 - dist / 16));
+    }
+
+    if (this.stalkerState === 'STALK') {
+      this.stalkerStalkTimer -= dt;
+      this.stalkerTargetYaw = Math.atan2(-(px - sx), -(pz - sz));
+      const invDist = 1 / (dist || 1);
+      const lookDot =
+        (-Math.sin(this.yaw) * (sx - px) + -Math.cos(this.yaw) * (sz - pz)) *
+        invDist;
+      if (hasLOS && lookDot >= 0.72) {
+        this.stalkerStareElapsed += dt;
+      }
+
+      if (
+        !(hiding && silentBreath) &&
+        hasLOS &&
+        (blinkedThisStep || this.stalkerStareElapsed >= 1.25 || dist <= 4.8)
+      ) {
+        this.stalkerState = 'CHASE';
+        this.urgentInvestigate = false;
+        this.lastKnownPlayerPos.x = px;
+        this.lastKnownPlayerPos.z = pz;
+        this.investigateTarget.x = px;
+        this.investigateTarget.z = pz;
+        this.chaseMemoryTimer = 3.0;
+        this.chaseHadLOS = true;
+        this.stalkerStuckTimer = 0;
+        this.horrorAudio.playBoneCrack(Math.max(0.35, 1 - dist / 16));
+        this.#computePathTo(px, pz);
+      } else if (this.stalkerStalkTimer <= 0) {
+        this.stalkerState = 'INVESTIGATE';
+        this.stalkerInvestigateTimer = 4.2;
+        this.#computePathTo(px, pz);
+      } else {
+        // Slowly edge forward while tilted near corner if path allows
+        this.repathTimer -= dt;
+        if (this.repathTimer <= 0 || this.activePath.length === 0) {
+          this.repathTimer = 0.5;
+          this.#computePathTo(px, pz);
+        }
+        return dist > 7.2
+          ? this.#followActivePath(px, pz, STALKER_STALK_SPEED, dt, dist)
+          : false;
+      }
+    }
+
     let canSeePlayer = false;
-    if (hiding && silentBreath) {
+    if (hidingSilent) {
       // Alcove safety: undetectable to passing Stalker unless watched entering during CHASE.
       canSeePlayer =
         this.stalkerState === 'CHASE' &&
         this.stalkerSawAlcoveEntry &&
         dist <= 7.0 &&
-        hasLineOfSight(sx, sz, px, pz);
+        hasLOS;
     } else if (this.stalkerState === 'CHASE') {
       // Holding breath outside an alcove does NOT break CHASE while Stalker has direct LOS.
-      canSeePlayer = dist <= 12.0 && hasLineOfSight(sx, sz, px, pz);
+      canSeePlayer = dist <= 12.0 && hasLOS;
     } else {
-      const spotRange = silentBreath ? 4.0 : 9.0;
-      canSeePlayer = dist <= spotRange && hasLineOfSight(sx, sz, px, pz);
+      const spotRange = silentBreath ? 4.0 : 8.5;
+      canSeePlayer = dist <= spotRange && hasLOS;
     }
 
     if (canSeePlayer) {
+      this.timeSinceCloseEncounter = 0;
+      if (this.stalkerState !== 'CHASE') {
+        this.horrorAudio.playBoneCrack(Math.max(0.35, 1 - dist / 16));
+        this.stalkerStuckTimer = 0;
+      }
       this.stalkerState = 'CHASE';
+      this.urgentInvestigate = false;
+      this.stalkerJunctionPauseTimer = 0;
+      this.lastKnownPlayerPos.x = px;
+      this.lastKnownPlayerPos.z = pz;
       this.investigateTarget.x = px;
       this.investigateTarget.z = pz;
-      this.stalkerLoseSightTimer = 2.2;
+      this.chaseMemoryTimer = 3.0;
+      this.chaseHadLOS = true;
       if (hiding) {
         this.stalkerSawAlcoveEntry = true;
       }
@@ -1403,28 +1930,82 @@ export class PlayScene extends Phaser.Scene {
 
     if (this.stalkerState === 'CHASE') {
       if (!canSeePlayer) {
-        this.stalkerLoseSightTimer -= dt;
-        if (this.stalkerLoseSightTimer <= 0) {
-          // Transition cleanly to INVESTIGATE toward last known position (never freeze in place).
-          this.stalkerState = 'INVESTIGATE';
-          this.stalkerInvestigateTimer = 5.0;
-          this.#computePathTo(
+        if (closeSoundHeard) {
+          this.chaseHadLOS = false;
+          this.lastKnownPlayerPos.x = px;
+          this.lastKnownPlayerPos.z = pz;
+          this.investigateTarget.x = px;
+          this.investigateTarget.z = pz;
+          this.chaseMemoryTimer = Math.max(this.chaseMemoryTimer, 1.4);
+          this.repathTimer -= dt;
+          if (this.repathTimer <= 0 || this.activePath.length === 0) {
+            this.repathTimer = 0.28;
+            this.#computePathTo(px, pz);
+          }
+        } else {
+          if (this.chaseHadLOS) {
+            this.chaseHadLOS = false;
+            this.#extrapolateCornerTarget();
+            this.#computePathTo(
+              this.investigateTarget.x,
+              this.investigateTarget.z,
+            );
+          }
+          this.chaseMemoryTimer -= dt;
+          const distToCorner = this.#distanceXZ(
+            sx,
+            sz,
             this.investigateTarget.x,
             this.investigateTarget.z,
           );
+          if (
+            distToCorner < 0.55 ||
+            this.chaseMemoryTimer <= 0 ||
+            this.stalkerStuckTimer >= 0.9
+          ) {
+            this.stalkerState = 'SEARCH';
+            this.stalkerSearchTimer = 3.5;
+            this.stalkerStuckTimer = 0;
+            this.#populateSearchSweep(
+              this.investigateTarget.x,
+              this.investigateTarget.z,
+            );
+            if (dist <= 14) {
+              this.horrorAudio.playLurkFlesh(Math.max(0.15, 1 - dist / 16));
+            }
+            return false;
+          }
         }
       }
-      if (this.stalkerState === 'CHASE') {
-        return this.#followActivePath(
-          this.investigateTarget.x,
-          this.investigateTarget.z,
-          STALKER_CHASE_SPEED,
-          dt,
-        );
+
+      const moved = this.#followActivePath(
+        this.investigateTarget.x,
+        this.investigateTarget.z,
+        chaseSpeed,
+        dt,
+        dist,
+      );
+      const stepMoved = this.#distanceXZ(
+        sx,
+        sz,
+        this.stalkerPos.x,
+        this.stalkerPos.z,
+      );
+      if (stepMoved < 0.08 * dt) {
+        this.stalkerStuckTimer += dt;
+      } else {
+        this.stalkerStuckTimer = 0;
       }
+      return moved;
     }
 
+    this.stalkerStuckTimer = 0;
+    this.chaseHadLOS = false;
+
     if (this.stalkerState === 'INVESTIGATE') {
+      if (!this.urgentInvestigate && this.stalkerJunctionPauseTimer > 0) {
+        return false;
+      }
       this.stalkerInvestigateTimer -= dt;
       const distToTarget = this.#distanceXZ(
         sx,
@@ -1434,34 +2015,198 @@ export class PlayScene extends Phaser.Scene {
       );
       if (distToTarget < 0.55 || this.stalkerInvestigateTimer <= 0) {
         this.stalkerState = 'SEARCH';
-        this.stalkerSearchTimer = 2.8;
+        this.stalkerSearchTimer = 3.5;
+        this.#populateSearchSweep(
+          this.investigateTarget.x,
+          this.investigateTarget.z,
+        );
+        if (dist <= 14) {
+          this.horrorAudio.playLurkFlesh(Math.max(0.15, 1 - dist / 16));
+        }
         return false;
       }
       return this.#followActivePath(
         this.investigateTarget.x,
         this.investigateTarget.z,
-        STALKER_INVESTIGATE_SPEED,
+        Math.min(
+          chaseSpeed * 0.96,
+          (this.urgentInvestigate
+            ? STALKER_URGENT_SPEED
+            : STALKER_INVESTIGATE_SPEED) * speedMult,
+        ),
         dt,
+        dist,
       );
     }
 
     if (this.stalkerState === 'SEARCH') {
       this.stalkerSearchTimer -= dt;
+      if (closeSoundHeard) {
+        this.stalkerState = 'CHASE';
+        this.urgentInvestigate = false;
+        this.chaseHadLOS = false;
+        this.chaseMemoryTimer = 2.4;
+        this.stalkerStuckTimer = 0;
+        this.lastKnownPlayerPos.x = px;
+        this.lastKnownPlayerPos.z = pz;
+        this.investigateTarget.x = px;
+        this.investigateTarget.z = pz;
+        this.horrorAudio.playBoneCrack(Math.max(0.3, 1 - dist / 16));
+        this.#computePathTo(px, pz);
+        return this.#followActivePath(px, pz, chaseSpeed, dt, dist);
+      }
+
       if (this.stalkerSearchTimer <= 0) {
+        this.urgentInvestigate = false;
         this.stalkerSawAlcoveEntry = false;
         this.stalkerState = 'PATROL';
-        this.activePath.length = 0;
+        this.timeSinceCloseEncounter = 0;
+        this.searchPointCount = 0;
+        this.#pickNextRoamGoal(px, pz, false, true);
+        return false;
+      }
+
+      if (this.searchPointIndex < this.searchPointCount) {
+        const target = this.searchPoints[this.searchPointIndex];
+        const dSearch = this.#distanceXZ(sx, sz, target.x, target.z);
+        if (dSearch < 0.45) {
+          this.searchPointIndex += 1;
+          if (this.searchPointIndex < this.searchPointCount) {
+            const nextTarget = this.searchPoints[this.searchPointIndex];
+            this.#computePathTo(nextTarget.x, nextTarget.z);
+          } else {
+            this.activePath.length = 0;
+          }
+          return false;
+        }
+        return this.#followActivePath(
+          target.x,
+          target.z,
+          STALKER_SEARCH_SPEED * speedMult,
+          dt,
+          dist,
+        );
       }
       return false;
     }
 
-    return this.#updateRoamPatrol(dt, px, pz);
+    return this.#updateRoamPatrol(dt, px, pz, dist, speedMult);
   }
 
-  #updateRoamPatrol(dt, px, pz) {
-    if (this.roamNodes.length === 0) return false;
+  #extrapolateCornerTarget() {
+    const baseX = this.lastKnownPlayerPos.x;
+    const baseZ = this.lastKnownPlayerPos.z;
+    const vLen = Math.hypot(this.playerVel.x, this.playerVel.z);
+    if (vLen > 0.25) {
+      const predX = baseX + (this.playerVel.x / vLen) * 1.2;
+      const predZ = baseZ + (this.playerVel.z / vLen) * 1.2;
+      if (!isSolidCell(worldToCol(predX), worldToRow(predZ))) {
+        resolveCircleGridCollision(predX, predZ, 0.42, this.tempPos);
+        this.investigateTarget.x = this.tempPos.x;
+        this.investigateTarget.z = this.tempPos.z;
+        return;
+      }
+    }
+    this.investigateTarget.x = baseX;
+    this.investigateTarget.z = baseZ;
+  }
 
-    const pickNextGoal = () => {
+  #populateSearchSweep(centerX, centerZ) {
+    this.searchPointCount = 0;
+    this.searchPointIndex = 0;
+    for (
+      let i = 0;
+      i < SEARCH_OFFSETS.length && this.searchPointCount < 2;
+      i += 1
+    ) {
+      const candX = centerX + SEARCH_OFFSETS[i][0];
+      const candZ = centerZ + SEARCH_OFFSETS[i][1];
+      if (
+        !isSolidCell(worldToCol(candX), worldToRow(candZ)) &&
+        hasLineOfSight(centerX, centerZ, candX, candZ)
+      ) {
+        resolveCircleGridCollision(candX, candZ, 0.42, this.tempPos);
+        const slot = this.searchPoints[this.searchPointCount];
+        slot.x = this.tempPos.x;
+        slot.z = this.tempPos.z;
+        this.searchPointCount += 1;
+      }
+    }
+    if (this.searchPointCount > 0) {
+      const first = this.searchPoints[0];
+      this.#computePathTo(first.x, first.z);
+    } else {
+      this.activePath.length = 0;
+    }
+  }
+
+  #pickNextRoamGoal(px, pz, forceAhead = false, preferAway = false) {
+    if (
+      this.patrolCells.length > 0 &&
+      (forceAhead || preferAway || Math.random() < 0.8)
+    ) {
+      const fwdX = -Math.sin(this.yaw);
+      const fwdZ = -Math.cos(this.yaw);
+      const minRing = preferAway ? 7.0 : 8.0;
+      const maxRing = preferAway ? 18.0 : 15.0;
+      let bestIdx = -1;
+      let bestScore = -Infinity;
+
+      for (let i = 0; i < this.patrolCells.length; i += 1) {
+        const cell = this.patrolCells[i];
+        const dPlayer = this.#distanceXZ(px, pz, cell.x, cell.z);
+        if (dPlayer < minRing || dPlayer > maxRing) continue;
+        const dStalker = this.#distanceXZ(
+          this.stalkerPos.x,
+          this.stalkerPos.z,
+          cell.x,
+          cell.z,
+        );
+        if (dStalker < 4.0) continue;
+        if (hasLineOfSight(px, pz, cell.x, cell.z)) continue;
+
+        let score = Math.random() * 5.0;
+        if (forceAhead) {
+          const aheadDot =
+            ((cell.x - px) * fwdX + (cell.z - pz) * fwdZ) / (dPlayer || 1);
+          score += aheadDot * 12.0 + Math.max(0, 14.0 - dPlayer) * 0.8;
+        } else if (preferAway) {
+          score += (dPlayer - minRing) * 0.9;
+        } else {
+          score += Math.max(0, 12.0 - Math.abs(dPlayer - 11.5)) * 0.6;
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+
+      if (bestIdx !== -1) {
+        const chosen = this.patrolCells[bestIdx];
+        this.patrolTarget.x = chosen.x;
+        this.patrolTarget.z = chosen.z;
+        this.hasPatrolTarget = true;
+        this.#computePathTo(this.patrolTarget.x, this.patrolTarget.z);
+        return;
+      }
+    }
+
+    if (this.roamNodes.length === 0) return;
+    if (preferAway) {
+      let bestNodeIdx = 0;
+      let bestDist = -1;
+      for (let i = 0; i < this.roamNodes.length; i += 1) {
+        if (i === this.roamIndex && this.roamNodes.length > 1) continue;
+        const node = this.roamNodes[i];
+        const dPlayer = this.#distanceXZ(px, pz, node.x, node.z);
+        if (dPlayer > bestDist) {
+          bestDist = dPlayer;
+          bestNodeIdx = i;
+        }
+      }
+      this.roamIndex = bestNodeIdx;
+    } else {
       this.roamIndex = pickRoamTargetIndex(
         this.roamNodes,
         this.stalkerPos.x,
@@ -1470,27 +2215,45 @@ export class PlayScene extends Phaser.Scene {
         pz,
         this.roamIndex,
       );
-      const goal = this.roamNodes[this.roamIndex];
-      this.#computePathTo(goal.x, goal.z);
-    };
+    }
+    const goal = this.roamNodes[this.roamIndex];
+    this.patrolTarget.x = goal.x;
+    this.patrolTarget.z = goal.z;
+    this.hasPatrolTarget = true;
+    this.#computePathTo(goal.x, goal.z);
+  }
 
-    if (this.roamIndex === -1 || this.pathCursor >= this.activePath.length) {
-      pickNextGoal();
+  #updateRoamPatrol(dt, px, pz, playerDist, speedMult = 1.0) {
+    if (this.roamNodes.length === 0) return false;
+    if (this.stalkerJunctionPauseTimer > 0) return false;
+
+    if (this.graceTimer <= 0 && this.timeSinceCloseEncounter >= 16.0) {
+      this.timeSinceCloseEncounter = 0;
+      this.#pickNextRoamGoal(px, pz, true);
+    } else if (
+      !this.hasPatrolTarget ||
+      this.pathCursor >= this.activePath.length
+    ) {
+      this.#pickNextRoamGoal(px, pz, false);
     }
 
-    let target = this.roamNodes[this.roamIndex];
     const distToGoal = this.#distanceXZ(
       this.stalkerPos.x,
       this.stalkerPos.z,
-      target.x,
-      target.z,
+      this.patrolTarget.x,
+      this.patrolTarget.z,
     );
     if (distToGoal < 0.6) {
-      pickNextGoal();
-      target = this.roamNodes[this.roamIndex];
+      this.#pickNextRoamGoal(px, pz, false);
     }
 
-    return this.#followActivePath(target.x, target.z, STALKER_PATROL_SPEED, dt);
+    return this.#followActivePath(
+      this.patrolTarget.x,
+      this.patrolTarget.z,
+      STALKER_PATROL_SPEED * speedMult,
+      dt,
+      playerDist,
+    );
   }
 
   #computePathTo(targetX, targetZ) {
@@ -1504,7 +2267,7 @@ export class PlayScene extends Phaser.Scene {
     this.pathCursor = 0;
   }
 
-  #followActivePath(fallbackX, fallbackZ, speed, dt) {
+  #followActivePath(fallbackX, fallbackZ, speed, dt, playerDist = 20) {
     let destX = fallbackX;
     let destZ = fallbackZ;
 
@@ -1516,18 +2279,48 @@ export class PlayScene extends Phaser.Scene {
         node.x,
         node.z,
       );
-      if (dNode < 0.35 && this.pathCursor + 1 < this.activePath.length) {
+      if (dNode < 0.45 && this.pathCursor + 1 < this.activePath.length) {
         this.pathCursor += 1;
+        // Brief unpredictable junction pause before surging down next corridor.
+        if (
+          !this.urgentInvestigate &&
+          this.stalkerState !== 'CHASE' &&
+          this.stalkerState !== 'STALK' &&
+          this.stalkerJunctionPauseCooldown <= 0 &&
+          Math.random() < 0.22
+        ) {
+          this.stalkerJunctionPauseTimer = 0.6 + Math.random() * 0.6;
+          this.stalkerJunctionPauseCooldown = 7.0;
+          if (playerDist <= 14) {
+            this.horrorAudio.playLurkFlesh(Math.max(0.15, 1 - playerDist / 16));
+          }
+          return false;
+        }
       }
       const curr = this.activePath.cells[this.pathCursor];
       destX = curr.x;
       destZ = curr.z;
+
+      // Subtle corner-smoothing toward next waypoint when direct LOS is clear.
+      if (this.pathCursor + 1 < this.activePath.length) {
+        const next = this.activePath.cells[this.pathCursor + 1];
+        if (
+          hasLineOfSight(this.stalkerPos.x, this.stalkerPos.z, next.x, next.z)
+        ) {
+          destX = curr.x * 0.65 + next.x * 0.35;
+          destZ = curr.z * 0.65 + next.z * 0.35;
+        }
+      }
     }
 
     const dx = destX - this.stalkerPos.x;
     const dz = destZ - this.stalkerPos.z;
     const len = Math.sqrt(dx * dx + dz * dz);
     if (len < 1e-4) return false;
+
+    if (this.stalkerState !== 'STALK') {
+      this.stalkerTargetYaw = Math.atan2(-dx, -dz);
+    }
 
     const step = Math.min(speed * dt, len);
     this.stalkerPos.x += (dx / len) * step;
@@ -1546,7 +2339,7 @@ export class PlayScene extends Phaser.Scene {
       const curr = this.activePath.cells[this.pathCursor];
       if (
         this.#distanceXZ(this.stalkerPos.x, this.stalkerPos.z, curr.x, curr.z) <
-        0.32
+        0.38
       ) {
         this.pathCursor += 1;
       }
@@ -1555,70 +2348,155 @@ export class PlayScene extends Phaser.Scene {
     return true;
   }
 
-  #updateStalkerAnimation(dt, stalkerMoving) {
-    if (!this.stalkerBody || !this.stalkerEyes) return;
-
-    let bobY = 0;
-    let tiltRad = 0;
+  #updateStalkerAnimation(dt, time, stalkerMoving) {
+    if (!this.stalkerRig) return;
 
     if (this.stalkerState === 'CHASE') {
       this.stalkerAnimPhase += dt * 13.5;
-      this.#assignStalkerTextures('stalker_chase_lunge', 'stalker_eyes_chase');
-      bobY = Math.abs(Math.sin(this.stalkerAnimPhase)) * 0.11;
-      tiltRad = Math.sin(this.stalkerAnimPhase * 0.5) * 0.095;
+    } else if (this.stalkerState === 'STALK') {
+      this.stalkerAnimPhase += dt * 3.4;
     } else if (this.stalkerState === 'SEARCH') {
       this.stalkerAnimPhase += dt * 2.4;
-      this.#assignStalkerTextures('stalker_walk_0', 'stalker_eyes_0');
-      bobY = (Math.sin(this.stalkerAnimPhase) * 0.5 + 0.5) * 0.05;
-      tiltRad = Math.sin(this.stalkerAnimPhase) * 0.065;
     } else if (stalkerMoving) {
       const rate = this.stalkerState === 'INVESTIGATE' ? 8.0 : 5.4;
       this.stalkerAnimPhase += dt * rate;
-      const frameIdx =
-        Math.floor(this.stalkerAnimPhase * 0.65) % WALK_BODY_FRAMES.length;
-      this.#assignStalkerTextures(
-        WALK_BODY_FRAMES[frameIdx],
-        WALK_EYE_FRAMES[frameIdx],
-      );
-      bobY = Math.abs(Math.sin(this.stalkerAnimPhase)) * 0.075;
-      tiltRad = Math.sin(this.stalkerAnimPhase * 0.5) * 0.045;
+    }
+
+    this.stalkerRig.updatePose(
+      this.stalkerState,
+      this.stalkerAnimPhase,
+      dt,
+      time,
+      this.stalkerTargetYaw,
+      stalkerMoving,
+    );
+  }
+
+  #triggerJumpscare() {
+    if (gameState.jumpscare || gameState.caught || gameState.escaped) return;
+
+    gameState.jumpscare = true;
+    gameState.interactPrompt = '';
+    gameState.interactProgress = 0;
+    gameState.powerNotice = '';
+    this.powerNoticeTimer = 0;
+    this.blinkDarkTimer = 0;
+    if (this.blinkOverlay) {
+      this.blinkOverlay.setVisible(false);
+    }
+
+    this.input.keyboard?.resetKeys();
+    this.jumpscareTimer = JUMPSCARE_DURATION;
+    this.jumpscareStartYaw = this.yaw;
+    this.jumpscareStartPitch = this.pitch;
+
+    const cam = this.world.camera;
+    const fwdX = -Math.sin(this.yaw);
+    const fwdZ = -Math.cos(this.yaw);
+    let targetX = cam.x + fwdX * 0.85;
+    let targetZ = cam.z + fwdZ * 0.85;
+
+    resolveCircleGridCollision(targetX, targetZ, 0.36, this.tempPos);
+    const frontValid =
+      hasLineOfSight(cam.x, cam.z, this.tempPos.x, this.tempPos.z) &&
+      this.#distanceXZ(cam.x, cam.z, this.tempPos.x, this.tempPos.z) >= 0.58;
+
+    if (frontValid) {
+      targetX = this.tempPos.x;
+      targetZ = this.tempPos.z;
     } else {
-      this.#assignStalkerTextures('stalker_walk_0', 'stalker_eyes_0');
+      const dx = this.stalkerPos.x - cam.x;
+      const dz = this.stalkerPos.z - cam.z;
+      const len = Math.sqrt(dx * dx + dz * dz) || 1;
+      const fbX = cam.x + (dx / len) * 0.85;
+      const fbZ = cam.z + (dz / len) * 0.85;
+      resolveCircleGridCollision(fbX, fbZ, 0.36, this.tempPos);
+      if (
+        hasLineOfSight(cam.x, cam.z, this.tempPos.x, this.tempPos.z) &&
+        this.#distanceXZ(cam.x, cam.z, this.tempPos.x, this.tempPos.z) >= 0.48
+      ) {
+        targetX = this.tempPos.x;
+        targetZ = this.tempPos.z;
+      } else {
+        targetX = this.stalkerPos.x;
+        targetZ = this.stalkerPos.z;
+      }
     }
 
-    this.stalkerBody.y = bobY;
-    this.stalkerEyes.y = bobY;
-    this.stalkerBody.setRotation(tiltRad);
-    this.stalkerEyes.setRotation(tiltRad);
+    this.stalkerPos.x = targetX;
+    this.stalkerPos.z = targetZ;
+    this.jumpscareStalkerYaw = Math.atan2(
+      -(cam.x - targetX),
+      -(cam.z - targetZ),
+    );
+    this.stalkerRig?.setPosition(targetX, targetZ);
+    this.stalkerRig?.setYawImmediate(this.jumpscareStalkerYaw);
+    this.horrorAudio.playJumpscare();
   }
 
-  #assignStalkerTextures(bodyKey, eyesKey) {
-    if (this.stalkerFrameKey !== bodyKey) {
-      this.stalkerFrameKey = bodyKey;
-      this.stalkerBody.setTexture(bodyKey);
-    }
-    if (this.stalkerEyesKey !== eyesKey) {
-      this.stalkerEyesKey = eyesKey;
-      this.stalkerEyes.setTexture(eyesKey);
-    }
-  }
+  #updateJumpscareSequence(time, dt) {
+    if (!this.world || !this.stalkerRig) return;
 
-  #updateStalkerBillboards() {
-    if (!this.stalkerBody || !this.stalkerEyes || !this.world) return;
+    const cam = this.world.camera;
+    const t = 1 - this.jumpscareTimer / JUMPSCARE_DURATION;
+    const whip = Math.min(1, t / 0.14);
+    const decay = Math.max(0.18, 1 - t * 0.65);
 
     const sx = this.stalkerPos.x;
     const sz = this.stalkerPos.z;
-    this.stalkerBody.setPosition(sx, this.stalkerBody.y, sz);
+    const faceY = 1.98;
+    const dx = sx - cam.x;
+    const dy = faceY - cam.y;
+    const dz = sz - cam.z;
+    const horiz = Math.sqrt(dx * dx + dz * dz) || 0.85;
 
-    // Offset glowing eyes slightly toward camera to avoid billboard plane z-fighting.
-    const dx = this.world.camera.x - sx;
-    const dz = this.world.camera.z - sz;
-    const len = Math.sqrt(dx * dx + dz * dz) || 1;
-    const eyeOffset = 0.035;
-    this.stalkerEyes.setPosition(
-      sx + (dx / len) * eyeOffset,
-      this.stalkerEyes.y,
-      sz + (dz / len) * eyeOffset,
+    const targetYaw = Math.atan2(-dx, -dz);
+    const targetPitch = Phaser.Math.Clamp(
+      Math.atan2(dy, horiz),
+      -MAX_PITCH,
+      MAX_PITCH,
+    );
+
+    const dYaw = Phaser.Math.Angle.Wrap(targetYaw - this.jumpscareStartYaw);
+    const shakeYaw = Math.sin(time * 0.082) * 0.055 * decay;
+    const shakePitch = Math.cos(time * 0.071) * 0.048 * decay;
+    this.yaw = Phaser.Math.Angle.Wrap(
+      this.jumpscareStartYaw + dYaw * whip + shakeYaw,
+    );
+    this.pitch = Phaser.Math.Clamp(
+      this.jumpscareStartPitch +
+      (targetPitch - this.jumpscareStartPitch) * whip +
+      shakePitch,
+      -MAX_PITCH,
+      MAX_PITCH,
+    );
+
+    this.#updateCameraOrientation();
+    cam.rotationZ = Math.sin(time * 0.095) * 0.16 * decay;
+
+    // Strobe existing flashlight + playerFillLight (reuses lights within maxLights budget).
+    const flashCrimson = Math.sin(time * 0.078) > 0;
+    if (this.flashlight) {
+      this.flashlight.setPosition(cam.x, cam.y, cam.z);
+      this.flashlight.lookAt(sx, faceY, sz);
+      this.flashlight
+        .setColor(flashCrimson ? 0xff2222 : 0xffffff)
+        .setIntensity(flashCrimson ? 6.5 : 5.8);
+    }
+    if (this.playerFillLight) {
+      this.playerFillLight
+        .setPosition(cam.x, cam.y, cam.z)
+        .setColor(flashCrimson ? 0xef4444 : 0xe2e8f0)
+        .setIntensity(2.4);
+    }
+
+    this.stalkerRig.updatePose(
+      'JUMPSCARE',
+      time * 0.03,
+      dt,
+      time,
+      this.jumpscareStalkerYaw,
+      false,
     );
   }
 
@@ -1633,6 +2511,7 @@ export class PlayScene extends Phaser.Scene {
 
   #triggerCaught() {
     this.#syncRunStats();
+    gameState.jumpscare = false;
     gameState.caught = true;
     gameState.interactPrompt = '';
     gameState.interactProgress = 0;
@@ -1650,7 +2529,6 @@ export class PlayScene extends Phaser.Scene {
       });
     }
     this.horrorAudio.setEnded(true);
-    this.horrorAudio.playCaughtSting();
     this.#releasePointerLock();
     this.game?.events?.emit('run-ended');
   }
@@ -1688,13 +2566,20 @@ export class PlayScene extends Phaser.Scene {
 
   #onCanvasClick = () => {
     this.#unlockAudio();
-    if (gameState.paused || gameState.caught || gameState.escaped) return;
+    if (
+      gameState.paused ||
+      gameState.jumpscare ||
+      gameState.caught ||
+      gameState.escaped
+    ) {
+      return;
+    }
     const canvas = this.game?.canvas;
     if (!canvas || document.pointerLockElement) return;
     try {
       const lockPromise = canvas.requestPointerLock?.();
       if (lockPromise && typeof lockPromise.catch === 'function') {
-        lockPromise.catch(() => {});
+        lockPromise.catch(() => { });
       }
     } catch {
       // Ignore transient pointer lock rejections right after ESC
@@ -1708,6 +2593,7 @@ export class PlayScene extends Phaser.Scene {
   #onPointerMove(pointer) {
     if (
       gameState.paused ||
+      gameState.jumpscare ||
       gameState.caught ||
       gameState.escaped ||
       !this.hasWebGL
@@ -1747,7 +2633,18 @@ export class PlayScene extends Phaser.Scene {
     gameState.pointerLocked = Boolean(isLocked || document.pointerLockElement);
   }
 
+  #onAssetLoadError = (file) => {
+    console.warn(
+      `[PlayScene] Failed loading asset "${file?.key ?? 'unknown'}", using procedural fallback.`,
+    );
+  };
+
   #onShutdown() {
+    this.load?.off(
+      Phaser.Loader.Events.FILE_LOAD_ERROR,
+      this.#onAssetLoadError,
+      this,
+    );
     if (this.boundCanvas) {
       this.boundCanvas.removeEventListener('click', this.#onCanvasClick);
       this.boundCanvas = null;
@@ -1791,6 +2688,11 @@ export class PlayScene extends Phaser.Scene {
       this.breakerSparks = null;
     }
 
+    if (this.stalkerRig) {
+      this.stalkerRig.destroy();
+      this.stalkerRig = null;
+    }
+
     if (this.world && this.world.camera) {
       this.world.destroy();
     }
@@ -1800,16 +2702,67 @@ export class PlayScene extends Phaser.Scene {
     this.world = null;
     this.flashlight = null;
     this.playerFillLight = null;
-    this.stalkerBody = null;
-    this.stalkerEyes = null;
     this.vignetteFilter = null;
     this.blurFilter = null;
     this.blinkOverlay = null;
     this.caughtFlashOverlay = null;
     this.keys = null;
+    this.#resetStalkerAIState(0, 0);
+    this.wasRepairingBreaker = false;
     this.roamNodes = [];
+    this.patrolCells = [];
     this.breakers = [];
+    this.corridorFixtures = [];
     this.exitDoor = null;
+  }
+
+  #resetStalkerAIState(spawnX, spawnZ) {
+    this.stalkerPos.x = spawnX;
+    this.stalkerPos.z = spawnZ;
+    this.stalkerState = 'PATROL';
+    this.stalkerInvestigateTimer = 0;
+    this.stalkerSearchTimer = 0;
+    this.stalkerLoseSightTimer = 0;
+    this.stalkerSawAlcoveEntry = false;
+    this.wasHiding = false;
+    this.stalkerAnimPhase = 0;
+    this.stalkerTargetYaw = 0;
+    this.stalkerStalkTimer = 0;
+    this.stalkerStalkCooldown = 4.0;
+    this.stalkerJunctionPauseTimer = 0;
+    this.stalkerJunctionPauseCooldown = 3.0;
+    this.stalkerStareElapsed = 0;
+    this.stalkerBlinkEvent = false;
+    this.jumpscareTimer = 0;
+    this.jumpscareStartYaw = 0;
+    this.jumpscareStartPitch = 0;
+    this.jumpscareStalkerYaw = 0;
+    this.urgentInvestigate = false;
+    this.breakerPingTimer = 0;
+    this.chaseMemoryTimer = 0;
+    this.chaseHadLOS = false;
+    this.stalkerStuckTimer = 0;
+    this.timeSinceCloseEncounter = 0;
+    this.hearingRepathTimer = 0;
+    this.hasPatrolTarget = false;
+    this.searchPointCount = 0;
+    this.searchPointIndex = 0;
+    this.investigateTarget.x = spawnX;
+    this.investigateTarget.z = spawnZ;
+    this.lastKnownPlayerPos.x = spawnX;
+    this.lastKnownPlayerPos.z = spawnZ;
+    this.patrolTarget.x = spawnX;
+    this.patrolTarget.z = spawnZ;
+    this.playerVel.x = 0;
+    this.playerVel.z = 0;
+    this.searchPoints[0].x = 0;
+    this.searchPoints[0].z = 0;
+    this.searchPoints[1].x = 0;
+    this.searchPoints[1].z = 0;
+    this.roamIndex = -1;
+    this.activePath.length = 0;
+    this.pathCursor = 0;
+    this.repathTimer = 0;
   }
 
   #distanceXZ(ax, az, bx, bz) {
@@ -1819,7 +2772,7 @@ export class PlayScene extends Phaser.Scene {
   }
 
   #ensureProceduralTextures() {
-    this.#buildCanvasTexture('ps1-wall', 64, 64, (ctx, w, h) => {
+    this.#buildCanvasTexture('concrete_dirty', 64, 64, (ctx, w, h) => {
       ctx.fillStyle = '#566070';
       ctx.fillRect(0, 0, w, h);
       for (let y = 0; y < h; y += 1) {
@@ -1839,7 +2792,7 @@ export class PlayScene extends Phaser.Scene {
       ctx.fillRect(0, 0, w, 2);
     });
 
-    this.#buildCanvasTexture('ps1-metal', 64, 64, (ctx, w, h) => {
+    this.#buildCanvasTexture('rust_metal', 64, 64, (ctx, w, h) => {
       ctx.fillStyle = '#314054';
       ctx.fillRect(0, 0, w, h);
       for (let y = 0; y < h; y += 4) {
@@ -1861,7 +2814,7 @@ export class PlayScene extends Phaser.Scene {
       }
     });
 
-    this.#buildCanvasTexture('ps1-floor', 64, 64, (ctx, w, h) => {
+    this.#buildCanvasTexture('corridor_floor', 64, 64, (ctx, w, h) => {
       ctx.fillStyle = '#384150';
       ctx.fillRect(0, 0, w, h);
       for (let y = 0; y < h; y += 1) {
@@ -1879,7 +2832,7 @@ export class PlayScene extends Phaser.Scene {
       ctx.fillRect(0, h / 2, w, 1);
     });
 
-    this.#buildCanvasTexture('ps1-ceiling', 64, 64, (ctx, w, h) => {
+    this.#buildCanvasTexture('grunge_tile', 64, 64, (ctx, w, h) => {
       ctx.fillStyle = '#2c3442';
       ctx.fillRect(0, 0, w, h);
       ctx.strokeStyle = '#404b5e';
@@ -1888,6 +2841,19 @@ export class PlayScene extends Phaser.Scene {
       ctx.fillStyle = '#1a202b';
       for (let y = 14; y < 50; y += 6) {
         ctx.fillRect(14, y, 36, 3);
+      }
+    });
+
+    this.#buildCanvasTexture('dirty_floor', 64, 64, (ctx, w, h) => {
+      ctx.fillStyle = '#2d332c';
+      ctx.fillRect(0, 0, w, h);
+      for (let y = 0; y < h; y += 2) {
+        for (let x = 0; x < w; x += 2) {
+          const hash = ((x * 49979687) ^ (y * 67867967)) & 255;
+          const v = 38 + (hash % 28);
+          ctx.fillStyle = `rgb(${v}, ${v + 6}, ${v - 2})`;
+          ctx.fillRect(x, y, 2, 2);
+        }
       }
     });
 
@@ -1921,143 +2887,6 @@ export class PlayScene extends Phaser.Scene {
       ctx.fillStyle = 'rgba(251, 191, 36, 0.72)';
       ctx.fillRect(0, 1, w, 2);
       ctx.fillRect(1, 0, 2, h);
-    });
-
-    this.#buildStalkerFrames();
-  }
-
-  #buildStalkerFrames() {
-    this.#drawStalkerFrame('stalker_walk_0', 'stalker_eyes_0', {
-      headX: 32,
-      headY: 22,
-      leftArmY: 42,
-      rightArmY: 42,
-      leftArmSpread: 0,
-      rightArmSpread: 0,
-      leftLegY: 90,
-      rightLegY: 90,
-      leftLegHeight: 38,
-      rightLegHeight: 38,
-      lunge: false,
-    });
-
-    this.#drawStalkerFrame('stalker_walk_1', 'stalker_eyes_1', {
-      headX: 30,
-      headY: 21,
-      leftArmY: 44,
-      rightArmY: 36,
-      leftArmSpread: -3,
-      rightArmSpread: 4,
-      leftLegY: 88,
-      rightLegY: 92,
-      leftLegHeight: 40,
-      rightLegHeight: 32,
-      lunge: false,
-    });
-
-    this.#drawStalkerFrame('stalker_walk_2', 'stalker_eyes_2', {
-      headX: 34,
-      headY: 21,
-      leftArmY: 36,
-      rightArmY: 44,
-      leftArmSpread: 4,
-      rightArmSpread: -3,
-      leftLegY: 92,
-      rightLegY: 88,
-      leftLegHeight: 32,
-      rightLegHeight: 40,
-      lunge: false,
-    });
-
-    this.#drawStalkerFrame('stalker_chase_lunge', 'stalker_eyes_chase', {
-      headX: 32,
-      headY: 25,
-      leftArmY: 30,
-      rightArmY: 30,
-      leftArmSpread: 7,
-      rightArmSpread: 7,
-      leftLegY: 88,
-      rightLegY: 88,
-      leftLegHeight: 40,
-      rightLegHeight: 40,
-      lunge: true,
-    });
-  }
-
-  #drawStalkerFrame(bodyKey, eyesKey, pose) {
-    this.#buildCanvasTexture(bodyKey, 64, 128, (ctx) => {
-      ctx.clearRect(0, 0, 64, 128);
-
-      // Head
-      ctx.fillStyle = '#8b95a5';
-      ctx.beginPath();
-      ctx.ellipse(
-        pose.headX,
-        pose.headY,
-        pose.lunge ? 11 : 10,
-        14,
-        0,
-        0,
-        Math.PI * 2,
-      );
-      ctx.fill();
-
-      // Sunken eye sockets & gaping jaw
-      ctx.fillStyle = '#1f242e';
-      ctx.fillRect(pose.headX - 8, pose.headY - 4, 6, 5);
-      ctx.fillRect(pose.headX + 2, pose.headY - 4, 6, 5);
-      ctx.fillRect(pose.headX - 4, pose.headY + 5, 8, pose.lunge ? 8 : 4);
-
-      // Hunched gaunt torso
-      ctx.fillStyle = '#737d8c';
-      ctx.beginPath();
-      ctx.moveTo(pose.headX - 18, 40);
-      ctx.lineTo(pose.headX + 18, 40);
-      ctx.lineTo(pose.headX + 10, 92);
-      ctx.lineTo(pose.headX - 10, 92);
-      ctx.closePath();
-      ctx.fill();
-
-      // Long gaunt arms with outstretched claws on lunge
-      ctx.fillStyle = '#8590a0';
-      const lx = pose.headX - 22 - pose.leftArmSpread;
-      const rx = pose.headX + 16 + pose.rightArmSpread;
-      ctx.fillRect(lx, pose.leftArmY, 6, pose.lunge ? 50 : 60);
-      ctx.fillRect(rx, pose.rightArmY, 6, pose.lunge ? 50 : 60);
-      if (pose.lunge) {
-        ctx.fillStyle = '#cbd5e1';
-        ctx.fillRect(lx - 2, pose.leftArmY - 6, 2, 10);
-        ctx.fillRect(lx + 2, pose.leftArmY - 8, 2, 10);
-        ctx.fillRect(rx + 2, pose.rightArmY - 8, 2, 10);
-        ctx.fillRect(rx + 6, pose.rightArmY - 6, 2, 10);
-      }
-
-      // Striding legs
-      ctx.fillStyle = '#788291';
-      ctx.fillRect(pose.headX - 11, pose.leftLegY, 8, pose.leftLegHeight);
-      ctx.fillRect(pose.headX + 3, pose.rightLegY, 8, pose.rightLegHeight);
-
-      // Pale skeletal rib highlights
-      ctx.fillStyle = '#c4cdd9';
-      ctx.fillRect(pose.headX - 7, 47, 14, 3);
-      ctx.fillRect(pose.headX - 6, 54, 12, 3);
-      ctx.fillRect(pose.headX - 5, 61, 10, 3);
-      ctx.fillRect(pose.headX - 4, 68, 8, 3);
-    });
-
-    this.#buildCanvasTexture(eyesKey, 64, 128, (ctx) => {
-      ctx.clearRect(0, 0, 64, 128);
-      const radius = pose.lunge ? 9 : 7;
-      const drawEye = (ex, ey) => {
-        const g = ctx.createRadialGradient(ex, ey, 1, ex, ey, radius);
-        g.addColorStop(0, 'rgba(255, 235, 235, 1)');
-        g.addColorStop(0.35, 'rgba(255, 45, 65, 0.95)');
-        g.addColorStop(1, 'rgba(255, 0, 30, 0)');
-        ctx.fillStyle = g;
-        ctx.fillRect(ex - radius, ey - radius, radius * 2, radius * 2);
-      };
-      drawEye(pose.headX - 5, pose.headY - 1);
-      drawEye(pose.headX + 5, pose.headY - 1);
     });
   }
 

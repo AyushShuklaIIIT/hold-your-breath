@@ -1,0 +1,24 @@
+# Credits & Asset Attributions
+
+All third-party textures and audio used in **Hold Your Breath** are CC0 (Public Domain) or royalty-free with proper attribution below.
+
+## Textures (`public/assets/textures/`)
+- `concrete_dirty.png` - "Concrete026_1K-PNG_Color.png" by ambientCG.com ([https://ambientcg.com/a/Concrete026]) - License: CC0 1.0
+- `corridor_floor.png` - "Tiles083_1K-PNG_Color.png" by ambientCG.com ([https://ambientcg.com/a/Tiles086]) - License: CC0 1.0
+- `dirty_floor.png` - "Rock063_1K-PNG_Color.png by ambientCG.com ([https://ambientcg.com/a/Rock063]) - License: CC0 1.0
+- `grunge_tile.png` - "Gravel029_1K-PNG_Color.png" by ambientCG.com ([https://ambientcg.com/a/Gravel029]) - License: CC0 1.0
+- `rust_metal.png` - "Metal041C_1K-PNG_Color" by ambientCG.com ([https://ambientcg.com/a/Metal041C]) - License: CC0 1.0
+
+## Audio (`public/assets/audio/`)
+- `industrial_drone.mp3` - Industrial Hall Drone by Qvantor -- [https://freesound.org/s/883872/] -- License: Creative Commons 0
+- `metal_groan.mp3` - metal crank groan.flac by kyles -- [https://freesound.org/s/453333/] -- License: Creative Commons 0
+- `pipe_clang.mp3` - Metal pipe on concrete.wav by deleted_user_2104797 -- [https://freesound.org/s/164572/] -- License: Creative Commons 0
+- `whisper.mp3` - whisper.wav by IanStarGem -- [https://freesound.org/s/341841/] -- License: Creative Commons 0
+- `jumpscare.mp3` - Jumpscare 1 by zombyKlr -- [https://freesound.org/s/712416/] -- License: Creative Commons 0
+- `zombie_eating_flesh.mp3` - ZombieEatingFlesh.wav by Sclolex -- [https://freesound.org/s/236331/] -- License: Creative Commons 0
+- `bone_cracking.mp3` - Bone cracking(sound effect).wav by renspiep -- [https://freesound.org/s/414505/] -- License: Creative Commons 0
+
+## Technology & SDKs
+- **Presage SmartSpectra SDK** - Real-time contactless biometric sensing (breathing, blinking, pulse, talking)
+- **Phaser 4** - 3D WebGL rendering (`World3D`) and game loop
+- **Electron & React** - Desktop runtime and biometric visor HUD

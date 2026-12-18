@@ -29,5 +29,6 @@ function cspMetaPlugin(isServe) {
 
 // https://vitejs.dev/config
 export default defineConfig(({ command }) => ({
+  base: './',
   plugins: [react(), cspMetaPlugin(command === 'serve')],
 }));
