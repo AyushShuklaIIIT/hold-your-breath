@@ -3485,31 +3485,119 @@ export class PlayScene extends Phaser.Scene {
 
     this.#buildCanvasTexture('ps1-decal-water', 128, 128, (ctx, w, h) => {
       ctx.clearRect(0, 0, w, h);
-      const lobes = [
-        [64, 64, 46, 38],
-        [44, 52, 28, 22],
-        [84, 72, 28, 24],
-        [56, 86, 26, 18],
+      const img = ctx.createImageData(w, h);
+      const data = img.data;
+      const bayer4x4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+      const mainBlobs = [
+        [64, 64, 24],
+        [47, 56, 17],
+        [80, 68, 18],
+        [55, 79, 16],
+        [73, 49, 15],
       ];
-      for (let i = 0; i < lobes.length; i += 1) {
-        const [lx, ly, rx, ry] = lobes[i];
-        ctx.fillStyle = 'rgba(10, 22, 32, 0.88)';
-        ctx.beginPath();
-        ctx.ellipse(lx, ly, rx, ry, i * 0.4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = 'rgba(26, 56, 76, 0.82)';
-        ctx.beginPath();
-        ctx.ellipse(lx, ly, rx * 0.8, ry * 0.78, i * 0.4, 0, Math.PI * 2);
-        ctx.fill();
+      const droplets = [
+        [31, 42, 4.8],
+        [96, 84, 5.2],
+        [42, 92, 4.2],
+      ];
+
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          let field = 0;
+          for (let i = 0; i < mainBlobs.length; i += 1) {
+            const [bx, by, br] = mainBlobs[i];
+            const dx = x - bx;
+            const dy = y - by;
+            field += (br * br) / (dx * dx + dy * dy + 18);
+          }
+
+          const angle = Math.atan2(y - 64, x - 64);
+          const edgeNoise =
+            Math.sin(angle * 3.0 + 0.7) * 0.08 +
+            Math.cos(angle * 5.0 - x * 0.06 + y * 0.05) * 0.06;
+          const f = field + edgeNoise;
+
+          let dropField = 0;
+          for (let i = 0; i < droplets.length; i += 1) {
+            const [dx0, dy0, dr] = droplets[i];
+            const dx = x - dx0;
+            const dy = y - dy0;
+            dropField += (dr * dr) / (dx * dx + dy * dy + 6);
+          }
+          dropField += Math.sin(x * 0.35 + y * 0.25) * 0.05;
+
+          const bayer = bayer4x4[(y & 3) * 4 + (x & 3)] / 16;
+          const idx = (y * w + x) * 4;
+
+          const inMainWater = f >= 1.05;
+          const inDroplet = dropField >= 0.95;
+
+          if (inMainWater || inDroplet) {
+            const depth = inMainWater
+              ? Math.max(0, Math.min(1, (f - 1.05) / 1.15))
+              : 0.22;
+
+            // Dark murky oily slate/charcoal water body so corridor floor bleeds through shallow edges.
+            let r = 17 - depth * 7;
+            let g = 24 - depth * 9;
+            let b = 31 - depth * 11;
+            let alpha = 0.62 + depth * 0.22 + (bayer - 0.5) * 0.05;
+
+            // Soft broken specular reflection streaks + subtle off-center ripple ring.
+            const diagA = (x - 52) * 0.68 + (y - 50) * 0.73;
+            const waveBreak = Math.sin(x * 0.14 - y * 0.19);
+            const streakA =
+              Math.exp(-Math.pow((diagA - 4) / 3.2, 2)) *
+              (waveBreak > -0.15 ? 1 : 0.25) *
+              Math.max(0, 1 - Math.hypot(x - 56, y - 54) / 28);
+            const streakB =
+              Math.exp(-Math.pow((diagA + 13) / 2.4, 2)) *
+              (Math.cos(x * 0.18 + y * 0.12) > 0 ? 0.9 : 0.15) *
+              Math.max(0, 1 - Math.hypot(x - 74, y - 70) / 24);
+            const rippleDist = Math.hypot(x - 68, y - 58);
+            const ripple =
+              (Math.exp(-Math.pow((rippleDist - 16) / 1.4, 2)) * 0.45 +
+                Math.exp(-Math.pow((rippleDist - 24) / 1.3, 2)) * 0.3) *
+              (Math.sin(x * 0.22 + y * 0.15) > -0.2 ? 1 : 0.3);
+
+            const specRaw = Math.min(1, streakA + streakB * 0.85 + ripple);
+            const specThreshold = specRaw * 0.38;
+            if (specThreshold > 0.04 && specRaw > bayer * 0.42) {
+              const blend = Math.max(0, Math.min(0.38, specThreshold));
+              r = r * (1 - blend) + 178 * blend;
+              g = g * (1 - blend) + 196 * blend;
+              b = b * (1 - blend) + 210 * blend;
+              alpha = Math.min(0.9, alpha + blend * 0.16);
+            }
+
+            data[idx] = Math.round(r);
+            data[idx + 1] = Math.round(g);
+            data[idx + 2] = Math.round(b);
+            data[idx + 3] = Math.round(Math.max(0, Math.min(1, alpha)) * 255);
+          } else {
+            // Outer wet concrete rim stain fading smoothly into surrounding floor.
+            const mainRim =
+              f >= 0.72 ? Math.max(0, Math.min(1, (f - 0.72) / 0.33)) : 0;
+            const dropRim =
+              dropField >= 0.62
+                ? Math.max(0, Math.min(1, (dropField - 0.62) / 0.33))
+                : 0;
+            const rimT = Math.max(mainRim, dropRim);
+            if (rimT > 0.02) {
+              const rimAlpha = Math.max(
+                0,
+                Math.min(0.42, rimT * 0.42 + (bayer - 0.5) * 0.06),
+              );
+              data[idx] = 5;
+              data[idx + 1] = 7;
+              data[idx + 2] = 9;
+              data[idx + 3] = Math.round(rimAlpha * 255);
+            }
+          }
+        }
       }
-      ctx.strokeStyle = 'rgba(147, 197, 253, 0.3)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(62, 62, 26, -0.8, 0.6);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(76, 72, 14, 2.2, 3.4);
-      ctx.stroke();
+
+      ctx.putImageData(img, 0, 0);
     });
 
     this.#buildCanvasTexture('ps1-spark', 4, 4, (ctx, w, h) => {
