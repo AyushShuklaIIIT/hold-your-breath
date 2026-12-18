@@ -47,6 +47,9 @@ function readHudSnapshot() {
     caught: gameState.caught,
     breakersDone: gameState.breakersDone,
     breakersTotal: gameState.breakersTotal,
+    phase: gameState.phase,
+    overrideProgress: Number((gameState.overrideProgress || 0).toFixed(2)),
+    inLocker: Boolean(gameState.inLocker),
     exitUnlocked: gameState.exitUnlocked,
     escaped: gameState.escaped,
     elapsedSeconds: Number(gameState.elapsedSeconds.toFixed(1)),
@@ -113,6 +116,9 @@ function isSameSnapshot(a, b) {
     a.caught === b.caught &&
     a.breakersDone === b.breakersDone &&
     a.breakersTotal === b.breakersTotal &&
+    a.phase === b.phase &&
+    a.overrideProgress === b.overrideProgress &&
+    a.inLocker === b.inLocker &&
     a.exitUnlocked === b.exitUnlocked &&
     a.escaped === b.escaped &&
     a.elapsedSeconds === b.elapsedSeconds &&
@@ -200,9 +206,11 @@ export function HudOverlay({ paused = false, onRestartRun, onQuitToTitle }) {
         ? 'IT HEARD YOU'
         : isGasping
           ? 'AUDIBLE GASP'
-          : hud.isHiding
-            ? 'ALCOVE COVER'
-            : 'BREATHING';
+          : hud.inLocker
+            ? 'INSIDE LOCKER'
+            : hud.isHiding
+              ? 'ALCOVE COVER'
+              : 'BREATHING';
 
   const endScreenActive = hud.caught || hud.escaped;
   const hideHudDuringJumpscare = hud.jumpscare && !endScreenActive;
@@ -274,7 +282,13 @@ export function HudOverlay({ paused = false, onRestartRun, onQuitToTitle }) {
           <div className="visor-center-stack">
             <div className="visor-compass">
               <span
-                className={`compass-arrow ${hud.exitUnlocked ? 'text-ready' : ''}`}
+                className={`compass-arrow ${
+                  hud.exitUnlocked
+                    ? 'text-ready'
+                    : hud.phase === 2
+                      ? 'text-override'
+                      : ''
+                }`}
                 style={{ transform: `rotate(${hud.compassAngleDeg}deg)` }}
                 aria-hidden="true"
               >
@@ -294,17 +308,31 @@ export function HudOverlay({ paused = false, onRestartRun, onQuitToTitle }) {
                 </svg>
               </span>
               <span
-                className={`compass-target ${hud.exitUnlocked ? 'text-ready' : ''}`}
+                className={`compass-target ${
+                  hud.exitUnlocked
+                    ? 'text-ready'
+                    : hud.phase === 2
+                      ? 'text-override'
+                      : ''
+                }`}
               >
                 {hud.compassLabel} · {hud.compassDist}m
               </span>
             </div>
             <div
-              className={`visor-objective ${hud.exitUnlocked ? 'objective-unlocked' : ''}`}
+              className={`visor-objective ${
+                hud.phase === 3 || hud.exitUnlocked
+                  ? 'objective-red-alert'
+                  : hud.phase === 2
+                    ? 'objective-override'
+                    : ''
+              }`}
             >
-              {hud.exitUnlocked
-                ? `${hud.sectorCode} · AIRLOCK UNLOCKED`
-                : `${hud.sectorCode} · POWER: ${hud.breakersDone} / ${hud.breakersTotal}`}
+              {hud.phase === 3 || hud.exitUnlocked
+                ? `${hud.sectorCode} · PHASE 3: RED ALERT - EVACUATE`
+                : hud.phase === 2
+                  ? `${hud.sectorCode} · PHASE 2: SECURITY OVERRIDE`
+                  : `${hud.sectorCode} · PHASE 1: RESTORE BREAKERS (${hud.breakersDone} / ${hud.breakersTotal})`}
             </div>
           </div>
 
@@ -403,7 +431,7 @@ export function HudOverlay({ paused = false, onRestartRun, onQuitToTitle }) {
           <span>WASD Move</span>
           <span>Mouse / ←·→ Look</span>
           <span>Hold Space: Hold Breath</span>
-          <span>Hold E: Breaker</span>
+          <span>E: Interact / Hide</span>
           <span>P Pause</span>
           <span>
             {hud.mode === 'live'

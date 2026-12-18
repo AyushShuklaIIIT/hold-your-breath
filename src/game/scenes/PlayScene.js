@@ -2,7 +2,9 @@ import * as Phaser from 'phaser';
 import { bioState, resetTransientBioState } from '../../bio/bioState.js';
 import { HorrorAudio } from '../audio/HorrorAudio.js';
 import {
+  buildHidingLocker,
   buildMetalCrateCluster,
+  buildOverrideTerminal,
   buildRustBarrel,
   buildWallValveManifold,
   ensurePropGeometries,
@@ -22,6 +24,8 @@ import {
   createBreakerConfigs,
   createCorridorLightCoords,
   createHazardPlacements,
+  createLockerPlacements,
+  createOverrideTerminalConfig,
   createPathBuffer,
   createPropPlacements,
   createRoamNodes,
@@ -53,6 +57,15 @@ const BLINK_BLACKOUT_DURATION = 0.18;
 const STARTUP_GRACE_SECONDS = 3.0;
 const BREAKER_HOLD_SECONDS = 5.0;
 const BREAKER_INTERACT_RANGE = 2.4;
+const OVERRIDE_HOLD_SECONDS = 6.0;
+const OVERRIDE_INTERACT_RANGE = 2.5;
+const LOCKER_INTERACT_RANGE = 2.15;
+const LOCKER_TRANSITION_SECONDS = 0.35;
+const LOCKER_DOOR_OPEN_ANGLE = 1.38;
+const LOCKER_YAW_CLAMP = 0.42;
+const LOCKER_PITCH_CLAMP = 0.21;
+const LOCKER_INSPECT_WARN_SECONDS = 1.25;
+const LOCKER_EVENT_COOLDOWN = 8.0;
 const EXIT_REACH_RANGE = 2.0;
 const CAMERA_PUNCH_DURATION = 0.12;
 const EXHALE_GASP_HOLD_THRESHOLD = 2.0;
@@ -187,6 +200,23 @@ export class PlayScene extends Phaser.Scene {
     this.breakers = [];
     this.breakersDone = 0;
     this.activeBreakerIndex = -1;
+    this.phase = 1;
+    this.overrideTerminal = null;
+    this.overrideProgress = 0;
+    this.overridePingTimer = 0;
+    this.wasOverriding = false;
+    this.lockers = [];
+    this.activeLocker = null;
+    this.lockerState = 'NONE';
+    this.lockerTransTimer = 0;
+    this.lockerStartPos = { x: 0, z: 0 };
+    this.lockerEndPos = { x: 0, z: 0 };
+    this.lockerStartYaw = 0;
+    this.lockerStartPitch = 0;
+    this.lockerCloseSoundPlayed = false;
+    this.lockerSawEntry = false;
+    this.lockerInspectWarnTimer = 0;
+    this.lockerEventCooldown = 0;
     this.breakerSparks = null;
     this.corridorFixtures = [];
     this.exitDoor = null;
@@ -285,6 +315,19 @@ export class PlayScene extends Phaser.Scene {
     this.breakersDone = 0;
     this.activeBreakerIndex = -1;
     this.wasRepairingBreaker = false;
+    this.phase = 1;
+    this.overrideTerminal = null;
+    this.overrideProgress = 0;
+    this.overridePingTimer = 0;
+    this.wasOverriding = false;
+    this.lockers = [];
+    this.activeLocker = null;
+    this.lockerState = 'NONE';
+    this.lockerTransTimer = 0;
+    this.lockerCloseSoundPlayed = false;
+    this.lockerSawEntry = false;
+    this.lockerInspectWarnTimer = 0;
+    this.lockerEventCooldown = 0;
     this.breakerSparks = null;
     this.corridorFixtures = [];
     this.exitDoor = null;
@@ -459,6 +502,9 @@ export class PlayScene extends Phaser.Scene {
         gameState.visorAlert = '';
       }
     }
+    if (this.lockerEventCooldown > 0) {
+      this.lockerEventCooldown = Math.max(0, this.lockerEventCooldown - dt);
+    }
 
     const validLivePulse =
       bioState.mode === 'live' &&
@@ -518,7 +564,8 @@ export class PlayScene extends Phaser.Scene {
     gameState.stalkerState = this.stalkerState;
     gameState.stalkerDistance = stalkerDist;
     gameState.forcedGaspActive = this.forcedGaspTimer > 0;
-    gameState.isHiding = hiding;
+    gameState.inLocker = this.lockerState !== 'NONE';
+    gameState.isHiding = hiding || this.lockerState === 'INSIDE';
     gameState.heardAlert =
       this.heardAlertTimer > 0 && (!silentBreath || noisyOverride);
     gameState.raggedBreathAlert = this.raggedBreathTimer > 0;
@@ -552,6 +599,7 @@ export class PlayScene extends Phaser.Scene {
     const canCatchInCurrentSpot =
       !hiding || this.stalkerSawAlcoveEntry || !silentBreath || noisyOverride;
     if (
+      this.lockerState === 'NONE' &&
       this.graceTimer <= 0 &&
       this.stalkerState === 'CHASE' &&
       stalkerDist <= STALKER_CAUGHT_DISTANCE &&
@@ -638,6 +686,17 @@ export class PlayScene extends Phaser.Scene {
     this.activeBreakerIndex = -1;
     this.wasRepairingBreaker = false;
     this.breakersDone = 0;
+    this.phase = 1;
+    this.overrideProgress = 0;
+    this.overridePingTimer = 0;
+    this.wasOverriding = false;
+    this.activeLocker = null;
+    this.lockerState = 'NONE';
+    this.lockerTransTimer = 0;
+    this.lockerCloseSoundPlayed = false;
+    this.lockerSawEntry = false;
+    this.lockerInspectWarnTimer = 0;
+    this.lockerEventCooldown = 0;
     this.activeHazardType = '';
     this.wasSteppingHazard = false;
     this.glassStepTimer = 0;
@@ -789,6 +848,9 @@ export class PlayScene extends Phaser.Scene {
     this.breakers = [];
     this.corridorFixtures = [];
     this.exitDoor = null;
+    this.overrideTerminal = null;
+    this.lockers = [];
+    this.activeLocker = null;
     this.hazards = [];
     this.propColliders = [];
   }
@@ -1064,9 +1126,52 @@ export class PlayScene extends Phaser.Scene {
       corridorLights,
     );
 
-    // 8. Procedural industrial props (rusted barrels, crate stacks, wall valves).
-    const { cornerProps, wallValves } = createPropPlacements(this.hazards);
+    // 8. Hiding lockers, central Security Override Terminal & industrial props.
+    const lockerConfigs = createLockerPlacements(this.hazards);
+    this.lockers = [];
     this.propColliders = [];
+    for (let i = 0; i < lockerConfigs.length; i += 1) {
+      const cfg = lockerConfigs[i];
+      const { root, doorPivot } = buildHidingLocker(world, sectorRoot, cfg);
+      const lockerObj = {
+        ...cfg,
+        root,
+        doorPivot,
+        doorAngle: 0,
+      };
+      this.lockers.push(lockerObj);
+      this.propColliders.push({
+        x: cfg.x,
+        z: cfg.z,
+        cellX: cfg.cellX,
+        cellZ: cfg.cellZ,
+        radius: cfg.radius,
+        lockerRef: lockerObj,
+      });
+    }
+
+    const overrideCfg = createOverrideTerminalConfig();
+    const terminalParts = buildOverrideTerminal(world, sectorRoot, overrideCfg);
+    this.sectorLights.push(terminalParts.light);
+    this.overrideTerminal = {
+      ...overrideCfg,
+      ...terminalParts,
+      mountX: overrideCfg.x + overrideCfg.wallDx * 0.36,
+      mountZ: overrideCfg.z + overrideCfg.wallDz * 0.36,
+      activated: false,
+    };
+    this.propColliders.push({
+      x: overrideCfg.x + overrideCfg.wallDx * 0.46,
+      z: overrideCfg.z + overrideCfg.wallDz * 0.46,
+      cellX: overrideCfg.x,
+      cellZ: overrideCfg.z,
+      radius: 0.34,
+    });
+
+    const { cornerProps, wallValves } = createPropPlacements(
+      this.hazards,
+      lockerConfigs,
+    );
     for (let i = 0; i < cornerProps.length; i += 1) {
       const cp = cornerProps[i];
       if (cp.kind === 'CRATE') {
@@ -1327,8 +1432,20 @@ export class PlayScene extends Phaser.Scene {
   }
 
   #updateCorridorFixtures(time) {
+    const redAlert = this.phase === 3;
+    const pulse = redAlert
+      ? 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(time * 0.008))
+      : 1.0;
+
     for (let i = 0; i < this.corridorFixtures.length; i += 1) {
       const fx = this.corridorFixtures[i];
+      if (redAlert) {
+        fx.light
+          .setColor(0xdc2626)
+          .setIntensity(fx.baseIntensity * 1.15 * pulse);
+        fx.tubeMesh.setTint(0xef4444).setGlow(1.0 * pulse);
+        continue;
+      }
       if (!fx.flicker) continue;
       const w =
         Math.sin(time * 0.023 + fx.seed) * Math.cos(time * 0.061 + fx.seed);
@@ -1383,11 +1500,171 @@ export class PlayScene extends Phaser.Scene {
     cam.lookAt(cam.x + fwdX * 10, cam.y + fwdY * 10, cam.z + fwdZ * 10);
   }
 
+  #enterLocker(locker) {
+    if (!locker || this.lockerState !== 'NONE') return;
+    const cam = this.world.camera;
+    const sDist = this.#distanceXZ(
+      cam.x,
+      cam.z,
+      this.stalkerPos.x,
+      this.stalkerPos.z,
+    );
+    // Safeguard 2: catch any sighted entry within 14m across CHASE, STALK, INVESTIGATE, or close PATROL.
+    this.lockerSawEntry =
+      sDist <= 14.0 &&
+      hasLineOfSight(this.stalkerPos.x, this.stalkerPos.z, cam.x, cam.z);
+
+    this.activeLocker = locker;
+    this.lockerState = 'ENTERING';
+    this.lockerTransTimer = 0;
+    this.lockerCloseSoundPlayed = false;
+    this.lockerInspectWarnTimer = 0;
+    this.lockerStartPos.x = cam.x;
+    this.lockerStartPos.z = cam.z;
+    this.lockerEndPos.x = locker.insideX;
+    this.lockerEndPos.z = locker.insideZ;
+    this.lockerStartYaw = this.yaw;
+    this.lockerStartPitch = this.pitch;
+    this.wasRepairingBreaker = false;
+    this.wasOverriding = false;
+    this.playerVel.x = 0;
+    this.playerVel.z = 0;
+    this.playerMovedThisFrame = false;
+
+    this.horrorAudio.playLockerOpen();
+    if (this.lockerEventCooldown <= 0) {
+      this.lockerEventCooldown = LOCKER_EVENT_COOLDOWN;
+      this.#recordBioEvent('LOCKER', 'LOCKER');
+    }
+  }
+
+  #exitLocker() {
+    if (!this.activeLocker || this.lockerState !== 'INSIDE') return;
+    const cam = this.world.camera;
+    this.lockerState = 'EXITING';
+    this.lockerTransTimer = 0;
+    this.lockerCloseSoundPlayed = false;
+    this.lockerInspectWarnTimer = 0;
+    this.lockerSawEntry = false;
+    this.lockerStartPos.x = cam.x;
+    this.lockerStartPos.z = cam.z;
+    resolveCircleGridCollision(
+      this.activeLocker.frontX,
+      this.activeLocker.frontZ,
+      PLAYER_RADIUS,
+      this.tempPos,
+    );
+    this.lockerEndPos.x = this.tempPos.x;
+    this.lockerEndPos.z = this.tempPos.z;
+    this.lockerStartYaw = this.yaw;
+    this.lockerStartPitch = this.pitch;
+    this.horrorAudio.playLockerOpen();
+  }
+
+  #updateLockerTransition(dt) {
+    const locker = this.activeLocker;
+    if (!locker) {
+      this.lockerState = 'NONE';
+      return;
+    }
+
+    const cam = this.world.camera;
+    this.lockerTransTimer = Math.min(
+      LOCKER_TRANSITION_SECONDS,
+      this.lockerTransTimer + dt,
+    );
+    const u = this.lockerTransTimer / LOCKER_TRANSITION_SECONDS;
+    const smooth = u * u * (3 - 2 * u);
+
+    cam.x = Phaser.Math.Linear(
+      this.lockerStartPos.x,
+      this.lockerEndPos.x,
+      smooth,
+    );
+    cam.z = Phaser.Math.Linear(
+      this.lockerStartPos.z,
+      this.lockerEndPos.z,
+      smooth,
+    );
+    cam.y = EYE_HEIGHT;
+    this.playerVel.x = 0;
+    this.playerVel.z = 0;
+    this.playerMovedThisFrame = false;
+
+    if (this.lockerState === 'ENTERING') {
+      const dYaw = Phaser.Math.Angle.Wrap(
+        locker.facingYaw - this.lockerStartYaw,
+      );
+      this.yaw = Phaser.Math.Angle.Wrap(this.lockerStartYaw + dYaw * smooth);
+      this.pitch = Phaser.Math.Linear(this.lockerStartPitch, 0, smooth);
+    }
+
+    // Swing door open in the first half, then swing shut cleanly in the second half.
+    const doorT = u < 0.45 ? u / 0.45 : Math.max(0, 1 - (u - 0.55) / 0.45);
+    const doorAngle = LOCKER_DOOR_OPEN_ANGLE * Math.min(1, doorT);
+    locker.doorAngle = doorAngle;
+    locker.doorPivot?.setRotation(0, doorAngle, 0);
+
+    if (u >= 0.65 && !this.lockerCloseSoundPlayed) {
+      this.lockerCloseSoundPlayed = true;
+      this.horrorAudio.playLockerClose();
+    }
+
+    if (u >= 1) {
+      locker.doorAngle = 0;
+      locker.doorPivot?.setRotation(0, 0, 0);
+      if (this.lockerState === 'ENTERING') {
+        this.lockerState = 'INSIDE';
+        this.yaw = locker.facingYaw;
+        this.pitch = 0;
+      } else {
+        this.lockerState = 'NONE';
+        this.activeLocker = null;
+      }
+    }
+
+    this.#updateCameraOrientation();
+  }
+
   #updatePlayerControl(dt) {
+    if (
+      this.lockerState === 'ENTERING' ||
+      this.lockerState === 'EXITING' ||
+      this.lockerState === 'RIPPED'
+    ) {
+      this.#updateLockerTransition(dt);
+      return;
+    }
+
     const turnInput =
       (this.keys.LEFT.isDown ? 1 : 0) - (this.keys.RIGHT.isDown ? 1 : 0);
     if (turnInput !== 0) {
       this.yaw += turnInput * KEY_TURN_SPEED * dt;
+    }
+
+    if (this.lockerState === 'INSIDE' && this.activeLocker) {
+      const relYaw = Phaser.Math.Angle.Wrap(
+        this.yaw - this.activeLocker.facingYaw,
+      );
+      this.yaw = Phaser.Math.Angle.Wrap(
+        this.activeLocker.facingYaw +
+          Phaser.Math.Clamp(relYaw, -LOCKER_YAW_CLAMP, LOCKER_YAW_CLAMP),
+      );
+      this.pitch = Phaser.Math.Clamp(
+        this.pitch,
+        -LOCKER_PITCH_CLAMP,
+        LOCKER_PITCH_CLAMP,
+      );
+      this.#updateCameraOrientation();
+      this.playerVel.x = 0;
+      this.playerVel.z = 0;
+      this.playerMovedThisFrame = false;
+      this.world.camera.y = Phaser.Math.Linear(
+        this.world.camera.y,
+        EYE_HEIGHT,
+        0.2,
+      );
+      return;
     }
 
     this.#updateCameraOrientation();
@@ -1438,7 +1715,11 @@ export class PlayScene extends Phaser.Scene {
       PLAYER_RADIUS,
       this.tempPos,
     );
-    this.#resolvePropColliders(this.tempPos.x, this.tempPos.z);
+    this.#resolvePropColliders(
+      this.tempPos.x,
+      this.tempPos.z,
+      this.lockerState !== 'NONE' ? this.activeLocker : null,
+    );
     this.world.camera.x = this.tempPos.x;
     this.world.camera.z = this.tempPos.z;
 
@@ -1467,7 +1748,7 @@ export class PlayScene extends Phaser.Scene {
     this.world.camera.y = EYE_HEIGHT + Math.sin(this.walkPhase) * bobAmp;
   }
 
-  #resolvePropColliders(rxStart, rzStart) {
+  #resolvePropColliders(rxStart, rzStart, ignoreLocker = null) {
     this.tempPos.x = rxStart;
     this.tempPos.z = rzStart;
     if (this.propColliders.length === 0) return;
@@ -1478,6 +1759,7 @@ export class PlayScene extends Phaser.Scene {
 
     for (let i = 0; i < this.propColliders.length; i += 1) {
       const p = this.propColliders[i];
+      if (p.lockerRef && p.lockerRef === ignoreLocker) continue;
       const dx = rx - p.x;
       const dz = rz - p.z;
       const minDist = PLAYER_RADIUS + p.radius;
@@ -1592,6 +1874,11 @@ export class PlayScene extends Phaser.Scene {
 
     if (this.playerFillLight) {
       this.playerFillLight.setPosition(cam.x, cam.y, cam.z);
+      if (this.lockerState === 'INSIDE' || this.lockerState === 'ENTERING') {
+        this.playerFillLight.setColor(0x3b4d63).setIntensity(0.26);
+      } else {
+        this.playerFillLight.setColor(0x6688aa).setIntensity(0.7);
+      }
     }
 
     if (!this.flashlight) return;
@@ -1606,6 +1893,11 @@ export class PlayScene extends Phaser.Scene {
       cam.y + fwdY * 10,
       cam.z + fwdZ * 10,
     );
+
+    if (this.lockerState === 'INSIDE' || this.lockerState === 'ENTERING') {
+      this.flashlight.setIntensity(0);
+      return;
+    }
 
     this.flickerPhase += dt * 14;
     const baseFlicker =
@@ -1915,14 +2207,15 @@ export class PlayScene extends Phaser.Scene {
 
     this.totalBlinks += 1;
     this.#recordBioEvent('BLINK', 'BLINK');
-    this.stalkerBlinkEvent = true;
     this.blinkDarkTimer = BLINK_BLACKOUT_DURATION;
     if (this.blinkOverlay) {
       this.blinkOverlay.setVisible(true);
     }
     this.horrorAudio.playBlinkSting();
 
-    if (this.graceTimer > 0) return;
+    if (this.graceTimer > 0 || this.lockerState !== 'NONE') return;
+
+    this.stalkerBlinkEvent = true;
 
     const cam = this.world.camera;
     const dist = this.#distanceXZ(
@@ -1980,28 +2273,95 @@ export class PlayScene extends Phaser.Scene {
       }
     }
 
-    let nearIdx = -1;
-    let bestDist = BREAKER_INTERACT_RANGE;
-    for (let i = 0; i < this.breakers.length; i += 1) {
-      const b = this.breakers[i];
-      if (b.activated) continue;
-      const d = this.#distanceXZ(cam.x, cam.z, b.x, b.z);
-      if (d <= bestDist) {
-        bestDist = d;
-        nearIdx = i;
+    const eJustPressed = Phaser.Input.Keyboard.JustDown(this.keys.E);
+
+    // Safeguard 3: lock out duplicate KeyE inputs during locker door/camera glide transitions.
+    if (
+      this.lockerState === 'ENTERING' ||
+      this.lockerState === 'EXITING' ||
+      this.lockerState === 'RIPPED'
+    ) {
+      this.activeBreakerIndex = -1;
+      this.wasRepairingBreaker = false;
+      this.wasOverriding = false;
+      gameState.interactPrompt = '';
+      gameState.interactProgress = 0;
+      this.#updateCompassTelemetry();
+      return;
+    }
+
+    if (this.lockerState === 'INSIDE') {
+      this.activeBreakerIndex = -1;
+      this.wasRepairingBreaker = false;
+      this.wasOverriding = false;
+      gameState.interactPrompt = '[E] EXIT LOCKER';
+      gameState.interactProgress = 0;
+      if (eJustPressed) {
+        this.#exitLocker();
+      }
+      this.#updateCompassTelemetry();
+      return;
+    }
+
+    let nearBreakerIdx = -1;
+    let bestBreakerDist = BREAKER_INTERACT_RANGE;
+    if (this.phase === 1) {
+      for (let i = 0; i < this.breakers.length; i += 1) {
+        const b = this.breakers[i];
+        if (b.activated) continue;
+        const d = this.#distanceXZ(cam.x, cam.z, b.x, b.z);
+        if (d <= bestBreakerDist) {
+          bestBreakerDist = d;
+          nearBreakerIdx = i;
+        }
       }
     }
 
-    if (nearIdx === -1) {
+    let nearOverrideDist = Infinity;
+    if (this.phase === 2 && this.overrideTerminal) {
+      const d = this.#distanceXZ(
+        cam.x,
+        cam.z,
+        this.overrideTerminal.x,
+        this.overrideTerminal.z,
+      );
+      if (d <= OVERRIDE_INTERACT_RANGE) {
+        nearOverrideDist = d;
+      }
+    }
+
+    let nearLocker = null;
+    let bestLockerDist = LOCKER_INTERACT_RANGE;
+    for (let i = 0; i < this.lockers.length; i += 1) {
+      const locker = this.lockers[i];
+      const d = this.#distanceXZ(cam.x, cam.z, locker.frontX, locker.frontZ);
+      if (d <= bestLockerDist) {
+        bestLockerDist = d;
+        nearLocker = locker;
+      }
+    }
+
+    if (
+      nearLocker &&
+      bestLockerDist < bestBreakerDist &&
+      bestLockerDist < nearOverrideDist
+    ) {
       this.activeBreakerIndex = -1;
-      this.breakerPingTimer = 0;
       this.wasRepairingBreaker = false;
-      gameState.interactPrompt = '';
+      this.wasOverriding = false;
+      gameState.interactPrompt = '[E] HIDE IN LOCKER';
       gameState.interactProgress = 0;
-    } else {
-      const b = this.breakers[nearIdx];
-      if (this.activeBreakerIndex !== nearIdx) {
-        this.activeBreakerIndex = nearIdx;
+      if (eJustPressed) {
+        this.#enterLocker(nearLocker);
+      }
+      this.#updateCompassTelemetry();
+      return;
+    }
+
+    if (nearBreakerIdx !== -1) {
+      const b = this.breakers[nearBreakerIdx];
+      if (this.activeBreakerIndex !== nearBreakerIdx) {
+        this.activeBreakerIndex = nearBreakerIdx;
         this.breakerPingTimer = 0;
         this.wasRepairingBreaker = false;
       }
@@ -2010,11 +2370,13 @@ export class PlayScene extends Phaser.Scene {
         if (!this.wasRepairingBreaker) {
           this.wasRepairingBreaker = true;
           this.breakerPingTimer = 0;
+          this.horrorAudio.playElectricSparks(0.7);
           this.#alertStalkerToBreaker(b, false);
         } else {
           this.breakerPingTimer += dt;
           if (this.breakerPingTimer >= 0.8) {
             this.breakerPingTimer = 0;
+            this.horrorAudio.playElectricSparks(0.7);
             this.#alertStalkerToBreaker(b, false);
           }
         }
@@ -2024,7 +2386,7 @@ export class PlayScene extends Phaser.Scene {
           b.progress / BREAKER_HOLD_SECONDS,
         );
         if (b.progress >= BREAKER_HOLD_SECONDS) {
-          this.#activateBreaker(nearIdx);
+          this.#activateBreaker(nearBreakerIdx);
         }
       } else {
         this.wasRepairingBreaker = false;
@@ -2034,9 +2396,77 @@ export class PlayScene extends Phaser.Scene {
           b.progress / BREAKER_HOLD_SECONDS,
         );
       }
+    } else if (
+      nearOverrideDist <= OVERRIDE_INTERACT_RANGE &&
+      this.overrideTerminal
+    ) {
+      this.activeBreakerIndex = -1;
+      this.wasRepairingBreaker = false;
+      gameState.interactPrompt = 'Hold E to Override Security';
+      if (this.keys.E.isDown) {
+        if (!this.wasOverriding) {
+          this.wasOverriding = true;
+          this.overridePingTimer = 0;
+          this.horrorAudio.playElectricSparks(0.75);
+          this.breakerSparks?.explode?.(
+            8,
+            this.overrideTerminal.mountX,
+            1.35,
+            this.overrideTerminal.mountZ,
+          );
+          this.#alertStalkerToPosition(
+            this.overrideTerminal.x,
+            this.overrideTerminal.z,
+            false,
+            6.5,
+          );
+        } else {
+          this.overridePingTimer += dt;
+          if (this.overridePingTimer >= 0.9) {
+            this.overridePingTimer = 0;
+            this.horrorAudio.playElectricSparks(0.75);
+            this.breakerSparks?.explode?.(
+              8,
+              this.overrideTerminal.mountX,
+              1.35,
+              this.overrideTerminal.mountZ,
+            );
+            this.#alertStalkerToPosition(
+              this.overrideTerminal.x,
+              this.overrideTerminal.z,
+              false,
+              6.5,
+            );
+          }
+        }
+        this.overrideProgress = Math.min(
+          OVERRIDE_HOLD_SECONDS,
+          this.overrideProgress + dt,
+        );
+        const pct = Math.min(1, this.overrideProgress / OVERRIDE_HOLD_SECONDS);
+        gameState.overrideProgress = pct;
+        gameState.interactProgress = pct;
+        if (this.overrideProgress >= OVERRIDE_HOLD_SECONDS) {
+          this.#completeSecurityOverride();
+        }
+      } else {
+        this.wasOverriding = false;
+        this.overridePingTimer = 0;
+        const pct = Math.min(1, this.overrideProgress / OVERRIDE_HOLD_SECONDS);
+        gameState.overrideProgress = pct;
+        gameState.interactProgress = pct;
+      }
+    } else {
+      this.activeBreakerIndex = -1;
+      this.breakerPingTimer = 0;
+      this.wasRepairingBreaker = false;
+      this.wasOverriding = false;
+      this.overridePingTimer = 0;
+      gameState.interactPrompt = '';
+      gameState.interactProgress = 0;
     }
 
-    if (this.exitDoor && this.exitDoor.unlocked) {
+    if (this.phase === 3 && this.exitDoor && this.exitDoor.unlocked) {
       const exitDist = this.#distanceXZ(
         cam.x,
         cam.z,
@@ -2047,7 +2477,12 @@ export class PlayScene extends Phaser.Scene {
         this.#triggerEscaped();
         return;
       }
-      if (nearIdx === -1 && exitDist <= 3.5) {
+      if (
+        nearBreakerIdx === -1 &&
+        nearOverrideDist > OVERRIDE_INTERACT_RANGE &&
+        !nearLocker &&
+        exitDist <= 3.5
+      ) {
         gameState.interactPrompt = 'Exit Airlock Unlocked';
       }
     }
@@ -2074,25 +2509,70 @@ export class PlayScene extends Phaser.Scene {
     gameState.interactProgress = 0;
 
     this.horrorAudio.playBreakerClank();
+    this.horrorAudio.playElectricSparks(1.0);
     this.#recordBioEvent('BREAKER', b.label);
 
-    if (this.breakersDone >= this.breakers.length && this.exitDoor) {
-      this.exitDoor.unlocked = true;
-      this.exitDoor.statusBar.setTint(0x22c55e);
-      this.exitDoor.light.setColor(0x22c55e).setRadius(8.5).setIntensity(2.8);
-      gameState.exitUnlocked = true;
+    if (this.breakersDone >= this.breakers.length) {
+      this.phase = 2;
+      gameState.phase = 2;
+      this.overrideProgress = 0;
+      gameState.overrideProgress = 0;
+      if (this.overrideTerminal) {
+        this.overrideTerminal.screenMesh.setTint(0xf59e0b).setGlow(0.95);
+        this.overrideTerminal.light.setColor(0xf59e0b).setIntensity(2.2);
+        this.#alertStalkerToPosition(
+          this.overrideTerminal.x,
+          this.overrideTerminal.z,
+          true,
+          8.0,
+        );
+      }
       this.powerNoticeTimer = POWER_NOTICE_DURATION;
-      gameState.powerNotice = 'POWER RESTORED: REACH SECTOR EXIT';
+      gameState.powerNotice = 'GRID RESTORED: OVERRIDE TERMINAL ONLINE';
       this.horrorAudio.playPowerSurgeHum();
-      this.horrorAudio.startEvacuationSiren();
       this.breakerPingTimer = 0;
-      this.#triggerExitIntercept(b);
       return;
     }
 
     // Loud breaker clank draws Stalker urgently to investigate that wing.
     this.breakerPingTimer = 0;
     this.#alertStalkerToBreaker(b, true);
+  }
+
+  #completeSecurityOverride() {
+    if (this.phase >= 3 || !this.exitDoor) return;
+
+    this.phase = 3;
+    gameState.phase = 3;
+    this.overrideProgress = OVERRIDE_HOLD_SECONDS;
+    gameState.overrideProgress = 1;
+    this.wasOverriding = false;
+    gameState.interactPrompt = '';
+    gameState.interactProgress = 0;
+
+    if (this.overrideTerminal) {
+      this.overrideTerminal.activated = true;
+      this.overrideTerminal.screenMesh.setTint(0x22c55e).setGlow(1.0);
+      this.overrideTerminal.light.setColor(0x22c55e).setIntensity(2.4);
+      this.breakerSparks?.explode?.(
+        18,
+        this.overrideTerminal.mountX,
+        1.35,
+        this.overrideTerminal.mountZ,
+      );
+    }
+
+    this.exitDoor.unlocked = true;
+    this.exitDoor.statusBar.setTint(0x22c55e);
+    this.exitDoor.light.setColor(0x22c55e).setRadius(8.5).setIntensity(2.8);
+    gameState.exitUnlocked = true;
+
+    this.powerNoticeTimer = POWER_NOTICE_DURATION;
+    gameState.powerNotice = 'OVERRIDE COMPLETE: RED ALERT - EVACUATE';
+    this.#recordBioEvent('OVERRIDE', 'OVERRIDE');
+    this.horrorAudio.playAirlockUnlock();
+    this.horrorAudio.startEvacuationSiren();
+    this.#triggerExitIntercept(this.overrideTerminal || this.breakers[0]);
   }
 
   #triggerExitIntercept(breaker) {
@@ -2179,7 +2659,11 @@ export class PlayScene extends Phaser.Scene {
     let targetZ = this.exitDoor ? this.exitDoor.z : 0;
     let label = 'EXIT AIRLOCK';
 
-    if (!this.exitDoor?.unlocked) {
+    if (this.phase === 2 && this.overrideTerminal) {
+      targetX = this.overrideTerminal.x;
+      targetZ = this.overrideTerminal.z;
+      label = 'OVERRIDE TERMINAL';
+    } else if (this.phase === 1 && !this.exitDoor?.unlocked) {
       let minDist = Infinity;
       for (let i = 0; i < this.breakers.length; i += 1) {
         const b = this.breakers[i];
@@ -2293,15 +2777,112 @@ export class PlayScene extends Phaser.Scene {
       this.keys.UP.isDown ||
       this.keys.DOWN.isDown;
 
-    const hidingSilent = hiding && silentBreath && !loudTalk && !flinch;
+    const inLockerNow =
+      this.lockerState !== 'NONE' && Boolean(this.activeLocker);
+    if (inLockerNow && this.graceTimer <= 0) {
+      const locker = this.activeLocker;
+      if (this.lockerSawEntry) {
+        this.stalkerState = 'CHASE';
+        this.urgentInvestigate = true;
+        this.stalkerJunctionPauseTimer = 0;
+        const dFront = this.#distanceXZ(sx, sz, locker.frontX, locker.frontZ);
+        if (dFront <= 1.25 || dist <= 1.65) {
+          this.#triggerJumpscare(locker);
+          return false;
+        }
+        if (this.repathTimer <= 0 || this.activePath.length === 0) {
+          this.repathTimer = 0.28;
+          this.#computePathTo(locker.frontX, locker.frontZ);
+        }
+        return this.#followActivePath(
+          locker.frontX,
+          locker.frontZ,
+          chaseSpeed,
+          dt,
+          dist,
+        );
+      }
+
+      const lockerNoisy =
+        bioState.isTalking ||
+        this.forcedGaspTimer > 0 ||
+        bioState.excessiveMotion ||
+        this.raggedBreathTimer > 0;
+      const closeLockerRange = 7.0 * panicHearingMult;
+      if (
+        (bioState.isTalking || this.forcedGaspTimer > 0) &&
+        dist <= closeLockerRange
+      ) {
+        this.#triggerJumpscare(locker);
+        return false;
+      }
+
+      if (lockerNoisy && dist <= 15.0 * panicHearingMult) {
+        this.heardAlertTimer = 1.6;
+        this.stalkerState = 'INVESTIGATE';
+        this.investigateTarget.x = locker.frontX;
+        this.investigateTarget.z = locker.frontZ;
+        this.stalkerInvestigateTimer = 5.0;
+        if (this.repathTimer <= 0 || this.activePath.length === 0) {
+          this.repathTimer = 0.35;
+          this.#computePathTo(locker.frontX, locker.frontZ);
+        }
+      }
+
+      if (!silentBreath && dist <= closeLockerRange) {
+        this.lockerInspectWarnTimer += dt;
+        this.stalkerTargetYaw = Math.atan2(-(locker.x - sx), -(locker.z - sz));
+        this.#setVisorAlert('IT HEARS YOUR BREATH OUTSIDE - HOLD BREATH');
+        if (this.lockerInspectWarnTimer >= LOCKER_INSPECT_WARN_SECONDS) {
+          this.lockerInspectWarnTimer = 0;
+          this.#triggerJumpscare(locker);
+          return false;
+        }
+        const dFront = this.#distanceXZ(sx, sz, locker.frontX, locker.frontZ);
+        if (dFront > 1.55) {
+          if (this.hearingRepathTimer <= 0 || this.activePath.length === 0) {
+            this.hearingRepathTimer = 0.45;
+            this.#computePathTo(locker.frontX, locker.frontZ);
+          }
+          return this.#followActivePath(
+            locker.frontX,
+            locker.frontZ,
+            STALKER_SEARCH_SPEED * speedMult,
+            dt,
+            dist,
+          );
+        }
+        return false;
+      }
+
+      this.lockerInspectWarnTimer = Math.max(
+        0,
+        this.lockerInspectWarnTimer - dt * 2.0,
+      );
+      if (this.stalkerState === 'CHASE' || this.stalkerState === 'STALK') {
+        this.stalkerState = 'SEARCH';
+        this.stalkerSearchTimer = 3.2;
+        this.chaseHadLOS = false;
+        this.#populateSearchSweep(
+          this.investigateTarget.x,
+          this.investigateTarget.z,
+        );
+      }
+    } else {
+      this.lockerInspectWarnTimer = 0;
+    }
+
+    const hidingSilent =
+      (hiding || inLockerNow) && silentBreath && !loudTalk && !flinch;
     const closeSoundHeard =
+      !inLockerNow &&
       dist <= 6.5 * panicHearingMult &&
       !hidingSilent &&
       (!silentBreath || loudTalk || flinch);
 
     // Hearing detection: silentBreath silences normal breathing & steps, not talking, flinches, or gasps.
     const noisyBreath = !silentBreath && loudGasp;
-    if (noisyBreath || loudTalk || flinch) {
+    if (!inLockerNow && (noisyBreath || loudTalk || flinch)) {
       const alertRange =
         (noisyBreath ? 22 : loudTalk ? 16 : 13) * panicHearingMult;
       if (dist <= alertRange) {
@@ -2329,7 +2910,7 @@ export class PlayScene extends Phaser.Scene {
         }
         this.#computePathTo(px, pz);
       }
-    } else if (!silentBreath) {
+    } else if (!inLockerNow && !silentBreath) {
       const breathRange =
         (movingNow && !hiding ? 11.0 : 7.0) * panicHearingMult;
       if (dist <= breathRange) {
@@ -2358,6 +2939,7 @@ export class PlayScene extends Phaser.Scene {
     // Visual sight check: separated from hearing, plus mid-range STALK corner-peek trigger.
     const hasLOS = dist <= 13.5 && hasLineOfSight(sx, sz, px, pz);
     if (
+      !inLockerNow &&
       !this.urgentInvestigate &&
       (this.stalkerState === 'PATROL' || this.stalkerState === 'INVESTIGATE') &&
       this.stalkerStalkCooldown <= 0 &&
@@ -2376,7 +2958,7 @@ export class PlayScene extends Phaser.Scene {
       this.horrorAudio.playBoneCrack(Math.max(0.25, 1 - dist / 16));
     }
 
-    if (this.stalkerState === 'STALK') {
+    if (!inLockerNow && this.stalkerState === 'STALK') {
       this.stalkerStalkTimer -= dt;
       this.stalkerTargetYaw = Math.atan2(-(px - sx), -(pz - sz));
       const invDist = 1 / (dist || 1);
@@ -2421,7 +3003,9 @@ export class PlayScene extends Phaser.Scene {
     }
 
     let canSeePlayer = false;
-    if (hidingSilent) {
+    if (inLockerNow) {
+      canSeePlayer = false;
+    } else if (hidingSilent) {
       // Alcove safety: undetectable to passing Stalker unless watched entering during CHASE.
       canSeePlayer =
         this.stalkerState === 'CHASE' &&
@@ -2905,14 +3489,20 @@ export class PlayScene extends Phaser.Scene {
     );
   }
 
-  #triggerJumpscare() {
+  #triggerJumpscare(anchorLocker = null) {
     if (gameState.jumpscare || gameState.caught || gameState.escaped) return;
 
+    const ripLocker =
+      anchorLocker || (this.lockerState !== 'NONE' ? this.activeLocker : null);
+
     gameState.jumpscare = true;
+    gameState.inLocker = false;
     gameState.interactPrompt = '';
     gameState.interactProgress = 0;
     gameState.powerNotice = '';
+    gameState.visorAlert = '';
     this.powerNoticeTimer = 0;
+    this.visorAlertTimer = 0;
     this.blinkDarkTimer = 0;
     if (this.blinkOverlay) {
       this.blinkOverlay.setVisible(false);
@@ -2920,39 +3510,66 @@ export class PlayScene extends Phaser.Scene {
 
     this.input.keyboard?.resetKeys();
     this.jumpscareTimer = JUMPSCARE_DURATION;
-    this.jumpscareStartYaw = this.yaw;
-    this.jumpscareStartPitch = this.pitch;
 
     const cam = this.world.camera;
-    const fwdX = -Math.sin(this.yaw);
-    const fwdZ = -Math.cos(this.yaw);
-    let targetX = cam.x + fwdX * 0.85;
-    let targetZ = cam.z + fwdZ * 0.85;
+    let targetX;
+    let targetZ;
 
-    resolveCircleGridCollision(targetX, targetZ, 0.36, this.tempPos);
-    const frontValid =
-      hasLineOfSight(cam.x, cam.z, this.tempPos.x, this.tempPos.z) &&
-      this.#distanceXZ(cam.x, cam.z, this.tempPos.x, this.tempPos.z) >= 0.58;
+    if (ripLocker) {
+      // Safeguard 1: swing locker door fully open and frame Stalker cleanly along outward normal.
+      this.lockerState = 'RIPPED';
+      this.activeLocker = ripLocker;
+      ripLocker.doorAngle = LOCKER_DOOR_OPEN_ANGLE;
+      ripLocker.doorPivot?.setRotation(0, LOCKER_DOOR_OPEN_ANGLE, 0);
+      cam.setPosition(ripLocker.insideX, EYE_HEIGHT, ripLocker.insideZ);
+      this.yaw = ripLocker.facingYaw;
+      this.pitch = 0;
+      this.#updateCameraOrientation();
+      this.jumpscareStartYaw = this.yaw;
+      this.jumpscareStartPitch = this.pitch;
 
-    if (frontValid) {
+      resolveCircleGridCollision(
+        ripLocker.frontX,
+        ripLocker.frontZ,
+        0.34,
+        this.tempPos,
+      );
       targetX = this.tempPos.x;
       targetZ = this.tempPos.z;
     } else {
-      const dx = this.stalkerPos.x - cam.x;
-      const dz = this.stalkerPos.z - cam.z;
-      const len = Math.sqrt(dx * dx + dz * dz) || 1;
-      const fbX = cam.x + (dx / len) * 0.85;
-      const fbZ = cam.z + (dz / len) * 0.85;
-      resolveCircleGridCollision(fbX, fbZ, 0.36, this.tempPos);
-      if (
+      this.jumpscareStartYaw = this.yaw;
+      this.jumpscareStartPitch = this.pitch;
+
+      const fwdX = -Math.sin(this.yaw);
+      const fwdZ = -Math.cos(this.yaw);
+      targetX = cam.x + fwdX * 0.85;
+      targetZ = cam.z + fwdZ * 0.85;
+
+      resolveCircleGridCollision(targetX, targetZ, 0.36, this.tempPos);
+      const frontValid =
         hasLineOfSight(cam.x, cam.z, this.tempPos.x, this.tempPos.z) &&
-        this.#distanceXZ(cam.x, cam.z, this.tempPos.x, this.tempPos.z) >= 0.48
-      ) {
+        this.#distanceXZ(cam.x, cam.z, this.tempPos.x, this.tempPos.z) >= 0.58;
+
+      if (frontValid) {
         targetX = this.tempPos.x;
         targetZ = this.tempPos.z;
       } else {
-        targetX = this.stalkerPos.x;
-        targetZ = this.stalkerPos.z;
+        const dx = this.stalkerPos.x - cam.x;
+        const dz = this.stalkerPos.z - cam.z;
+        const len = Math.sqrt(dx * dx + dz * dz) || 1;
+        const fbX = cam.x + (dx / len) * 0.85;
+        const fbZ = cam.z + (dz / len) * 0.85;
+        resolveCircleGridCollision(fbX, fbZ, 0.36, this.tempPos);
+        if (
+          hasLineOfSight(cam.x, cam.z, this.tempPos.x, this.tempPos.z) &&
+          this.#distanceXZ(cam.x, cam.z, this.tempPos.x, this.tempPos.z) >= 0.48
+        ) {
+          targetX = this.tempPos.x;
+          targetZ = this.tempPos.z;
+        } else {
+          targetX = this.stalkerPos.x;
+          targetZ = this.stalkerPos.z;
+        }
       }
     }
 
@@ -3142,6 +3759,9 @@ export class PlayScene extends Phaser.Scene {
       gameState.jumpscare ||
       gameState.caught ||
       gameState.escaped ||
+      this.lockerState === 'ENTERING' ||
+      this.lockerState === 'EXITING' ||
+      this.lockerState === 'RIPPED' ||
       !this.hasWebGL
     )
       return;
@@ -3151,26 +3771,41 @@ export class PlayScene extends Phaser.Scene {
       pointer.locked ||
       Boolean(canvas && document.pointerLockElement === canvas);
 
+    let movedX = 0;
+    let movedY = 0;
     if (isLocked) {
-      const mx = Phaser.Math.Clamp(pointer.movementX || 0, -60, 60);
-      const my = Phaser.Math.Clamp(pointer.movementY || 0, -60, 60);
-      this.yaw -= mx * MOUSE_SENSITIVITY;
-      this.pitch = Phaser.Math.Clamp(
-        this.pitch - my * MOUSE_SENSITIVITY,
-        -MAX_PITCH,
-        MAX_PITCH,
-      );
+      movedX =
+        Phaser.Math.Clamp(pointer.movementX || 0, -60, 60) * MOUSE_SENSITIVITY;
+      movedY =
+        Phaser.Math.Clamp(pointer.movementY || 0, -60, 60) * MOUSE_SENSITIVITY;
+    } else if (pointer.isDown) {
+      movedX =
+        Phaser.Math.Clamp(pointer.x - pointer.prevPosition.x, -60, 60) *
+        MOUSE_SENSITIVITY *
+        1.4;
+      movedY =
+        Phaser.Math.Clamp(pointer.y - pointer.prevPosition.y, -60, 60) *
+        MOUSE_SENSITIVITY *
+        1.4;
+    } else {
       return;
     }
 
-    if (pointer.isDown) {
-      const dx = Phaser.Math.Clamp(pointer.x - pointer.prevPosition.x, -60, 60);
-      const dy = Phaser.Math.Clamp(pointer.y - pointer.prevPosition.y, -60, 60);
-      this.yaw -= dx * MOUSE_SENSITIVITY * 1.4;
+    this.yaw -= movedX;
+    this.pitch = Phaser.Math.Clamp(this.pitch - movedY, -MAX_PITCH, MAX_PITCH);
+
+    if (this.lockerState === 'INSIDE' && this.activeLocker) {
+      const relYaw = Phaser.Math.Angle.Wrap(
+        this.yaw - this.activeLocker.facingYaw,
+      );
+      this.yaw = Phaser.Math.Angle.Wrap(
+        this.activeLocker.facingYaw +
+          Phaser.Math.Clamp(relYaw, -LOCKER_YAW_CLAMP, LOCKER_YAW_CLAMP),
+      );
       this.pitch = Phaser.Math.Clamp(
-        this.pitch - dy * MOUSE_SENSITIVITY * 1.4,
-        -MAX_PITCH,
-        MAX_PITCH,
+        this.pitch,
+        -LOCKER_PITCH_CLAMP,
+        LOCKER_PITCH_CLAMP,
       );
     }
   }
@@ -3257,6 +3892,10 @@ export class PlayScene extends Phaser.Scene {
     this.keys = null;
     this.#resetStalkerAIState(0, 0);
     this.wasRepairingBreaker = false;
+    this.wasOverriding = false;
+    this.phase = 1;
+    this.overrideProgress = 0;
+    this.lockerState = 'NONE';
     this.panicLevel = 0;
     this.visorAlertTimer = 0;
     this.panicSpikeCooldown = 0;

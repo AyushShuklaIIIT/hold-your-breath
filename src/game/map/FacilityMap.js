@@ -119,6 +119,7 @@ const DIRS = [
 
 let activeGrid = SECTOR_BLUEPRINTS[0].grid.map((row) => row.split(''));
 let activeSectorCode = 'SECTOR A-04';
+let activeOverrideConfig = null;
 let lastBlueprintIdx = -1;
 let lastMirror = false;
 
@@ -314,7 +315,73 @@ function buildSectorFromBlueprint(blueprintIdx, mirror) {
     grid[2][2] = 'S';
   }
 
-  // Verify connectivity: Player -> all 3 Breakers and Exit Airlock.
+  // Pick a central hub wall-mounted Security Override Terminal cell.
+  let chosenOverride = null;
+  let bestOverrideScore = Infinity;
+  const breakerKeySet = new Set(
+    chosenBreakers.map((b) => b.row * GRID_COLS + b.col),
+  );
+  for (let row = 3; row < GRID_ROWS - 3; row += 1) {
+    for (let col = 3; col < GRID_COLS - 3; col += 1) {
+      if (grid[row][col] !== '.') continue;
+      if (breakerKeySet.has(row * GRID_COLS + col)) continue;
+      if (playerCell && col === playerCell.col && row === playerCell.row) {
+        continue;
+      }
+      if (exitCell && col === exitCell.col && row === exitCell.row) {
+        continue;
+      }
+
+      let wallDx = 0;
+      let wallDz = 0;
+      let walkableNeighbors = 0;
+      for (let i = 0; i < DIRS.length; i += 1) {
+        const dc = DIRS[i][0];
+        const dr = DIRS[i][1];
+        const nch = grid[row + dr]?.[col + dc];
+        if (nch === '#' && wallDx === 0 && wallDz === 0) {
+          wallDx = dc;
+          wallDz = dr;
+        }
+        if (nch !== '#' && nch !== 'M') {
+          walkableNeighbors += 1;
+        }
+      }
+      if ((wallDx === 0 && wallDz === 0) || walkableNeighbors < 2) continue;
+
+      const centerDist = Math.hypot(col - 8.5, row - 8.5);
+      const opennessBonus = walkableNeighbors >= 3 ? -1.4 : 0;
+      const score = centerDist + opennessBonus;
+      if (score < bestOverrideScore) {
+        bestOverrideScore = score;
+        chosenOverride = { col, row, wallDx, wallDz };
+      }
+    }
+  }
+
+  activeOverrideConfig = chosenOverride
+    ? {
+        col: chosenOverride.col,
+        row: chosenOverride.row,
+        x: cellToWorldX(chosenOverride.col),
+        z: cellToWorldZ(chosenOverride.row),
+        wallDx: chosenOverride.wallDx,
+        wallDz: chosenOverride.wallDz,
+      }
+    : null;
+
+  // Verify connectivity: Player -> all 3 Breakers, Override Terminal, and Exit Airlock.
+  if (
+    !activeOverrideConfig ||
+    !isReachable(
+      playerCell.col,
+      playerCell.row,
+      activeOverrideConfig.col,
+      activeOverrideConfig.row,
+    )
+  ) {
+    return false;
+  }
   if (
     !isReachable(playerCell.col, playerCell.row, exitCell.col, exitCell.row)
   ) {
@@ -418,6 +485,161 @@ export function findExitDoorConfig() {
     }
   }
   return { ...spawn, wallDx, wallDz };
+}
+
+/**
+ * Returns the central hub Security Override Terminal placement for the active sector.
+ */
+export function createOverrideTerminalConfig() {
+  if (activeOverrideConfig) {
+    return { ...activeOverrideConfig };
+  }
+  const fallback = findNearestWalkableCell(8, 8);
+  return {
+    col: fallback.col,
+    row: fallback.row,
+    x: cellToWorldX(fallback.col),
+    z: cellToWorldZ(fallback.row),
+    wallDx: 0,
+    wallDz: -1,
+  };
+}
+
+/**
+ * Places 3-4 wall-flush hiding lockers along open corridor/alcove walls without
+ * blocking narrow 1-tile doorways, breakers, exit airlock, override terminal, or hazards.
+ */
+export function createLockerPlacements(hazards = []) {
+  const player = findSpawnPoint('P');
+  const exit = findSpawnPoint('X');
+  const blockedKeys = new Set(hazards.map((h) => h.row * GRID_COLS + h.col));
+  blockedKeys.add(player.row * GRID_COLS + player.col);
+  blockedKeys.add(exit.row * GRID_COLS + exit.col);
+  if (activeOverrideConfig) {
+    blockedKeys.add(
+      activeOverrideConfig.row * GRID_COLS + activeOverrideConfig.col,
+    );
+  }
+  const breakerCoords = [];
+  for (let row = 0; row < GRID_ROWS; row += 1) {
+    for (let col = 0; col < GRID_COLS; col += 1) {
+      const ch = activeGrid[row][col];
+      if (ch === 'B' || ch === 'S' || ch === 'A') {
+        blockedKeys.add(row * GRID_COLS + col);
+      }
+      if (ch === 'B') {
+        breakerCoords.push({ x: cellToWorldX(col), z: cellToWorldZ(row) });
+      }
+    }
+  }
+
+  const candidates = [];
+  for (let row = 2; row < GRID_ROWS - 2; row += 1) {
+    for (let col = 2; col < GRID_COLS - 2; col += 1) {
+      if (activeGrid[row][col] !== '.') continue;
+      if (blockedKeys.has(row * GRID_COLS + col)) continue;
+
+      const wx = cellToWorldX(col);
+      const wz = cellToWorldZ(row);
+      if (Math.hypot(wx - player.x, wz - player.z) < 3.0) continue;
+      if (
+        activeOverrideConfig &&
+        Math.hypot(wx - activeOverrideConfig.x, wz - activeOverrideConfig.z) <
+          3.0
+      ) {
+        continue;
+      }
+      let nearBreaker = false;
+      for (let b = 0; b < breakerCoords.length; b += 1) {
+        if (
+          Math.hypot(wx - breakerCoords[b].x, wz - breakerCoords[b].z) < 2.8
+        ) {
+          nearBreaker = true;
+          break;
+        }
+      }
+      if (nearBreaker) continue;
+
+      let walkableNeighbors = 0;
+      for (let i = 0; i < 4; i += 1) {
+        if (!isSolidCell(col + DIRS[i][0], row + DIRS[i][1])) {
+          walkableNeighbors += 1;
+        }
+      }
+      // Require >= 3 walkable neighbors so a locker never narrows a 1-tile bottleneck.
+      if (walkableNeighbors < 3) continue;
+
+      for (let i = 0; i < 4; i += 1) {
+        const wdx = DIRS[i][0];
+        const wdz = DIRS[i][1];
+        if (getCellChar(col + wdx, row + wdz) !== '#') continue;
+        const frontCh = getCellChar(col - wdx, row - wdz);
+        if (frontCh === '#' || frontCh === 'M' || frontCh === 'A') continue;
+        candidates.push({ col, row, wallDx: wdx, wallDz: wdz });
+        break;
+      }
+    }
+  }
+
+  shuffleInPlace(candidates);
+  const targetCount = 3 + Math.floor(Math.random() * 2); // 3..4 lockers
+  const chosen = [];
+  const spacings = [6.0, 4.6];
+
+  for (let s = 0; s < spacings.length && chosen.length < targetCount; s += 1) {
+    const minDist = spacings[s];
+    for (
+      let i = 0;
+      i < candidates.length && chosen.length < targetCount;
+      i += 1
+    ) {
+      const c = candidates[i];
+      if (chosen.some((p) => p.col === c.col && p.row === c.row)) continue;
+
+      const cx = cellToWorldX(c.col);
+      const cz = cellToWorldZ(c.row);
+      let tooClose = false;
+      for (let j = 0; j < chosen.length; j += 1) {
+        if (Math.hypot(cx - chosen[j].cellX, cz - chosen[j].cellZ) < minDist) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+
+      const outDx = -c.wallDx;
+      const outDz = -c.wallDz;
+      const lx = cx + c.wallDx * 0.54;
+      const lz = cz + c.wallDz * 0.54;
+      const insideX = lx - outDx * 0.06;
+      const insideZ = lz - outDz * 0.06;
+      const frontX = lx + outDx * 1.05;
+      const frontZ = lz + outDz * 1.05;
+      const facingYaw = Math.atan2(-outDx, -outDz);
+
+      chosen.push({
+        id: chosen.length + 1,
+        col: c.col,
+        row: c.row,
+        cellX: cx,
+        cellZ: cz,
+        x: lx,
+        z: lz,
+        wallDx: c.wallDx,
+        wallDz: c.wallDz,
+        outDx,
+        outDz,
+        insideX,
+        insideZ,
+        frontX,
+        frontZ,
+        facingYaw,
+        radius: 0.48,
+      });
+    }
+  }
+
+  return chosen;
 }
 
 export function createAlcoveLightCoords() {
@@ -583,8 +805,16 @@ export function createHazardPlacements() {
 /**
  * Picks snag-free corner locations for barrels/crates plus flush wall valve manifolds.
  */
-export function createPropPlacements(hazards = []) {
+export function createPropPlacements(hazards = [], lockers = []) {
   const hazardKeys = new Set(hazards.map((h) => h.row * GRID_COLS + h.col));
+  for (let i = 0; i < lockers.length; i += 1) {
+    hazardKeys.add(lockers[i].row * GRID_COLS + lockers[i].col);
+  }
+  if (activeOverrideConfig) {
+    hazardKeys.add(
+      activeOverrideConfig.row * GRID_COLS + activeOverrideConfig.col,
+    );
+  }
   const cornerProps = [];
   const wallValves = [];
   const usedCornerCells = new Set();

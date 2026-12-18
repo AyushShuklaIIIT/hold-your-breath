@@ -10,6 +10,9 @@ const AUDIO_FILES = {
   broken_glass_walk: `${AUDIO_BASE}broken_glass_walk.mp3`,
   water_step_puddle: `${AUDIO_BASE}water_step_puddle.mp3`,
   warning_siren_loopable: `${AUDIO_BASE}warning_siren_loopable.mp3`,
+  metal_locker: `${AUDIO_BASE}metal_locker.mp3`,
+  electric_sparks: `${AUDIO_BASE}electric_sparks.mp3`,
+  airlock_door: `${AUDIO_BASE}airlock_door.mp3`,
 };
 
 const rawAudioCache = new Map();
@@ -107,6 +110,7 @@ export class HorrorAudio {
   #lastLurkFleshTime = -10;
   #lastGlassTime = -10;
   #lastWaterTime = -10;
+  #lastSparksTime = -10;
   #wasInStepRange = false;
   #masterVolume = 0.75;
   #paused = false;
@@ -289,6 +293,7 @@ export class HorrorAudio {
     this.#lastLurkFleshTime = -10;
     this.#lastGlassTime = -10;
     this.#lastWaterTime = -10;
+    this.#lastSparksTime = -10;
     this.#wasInStepRange = false;
     if (this.#ended) {
       this.#evacuationSirenActive = false;
@@ -332,6 +337,7 @@ export class HorrorAudio {
     this.#lastLurkFleshTime = -10;
     this.#lastGlassTime = -10;
     this.#lastWaterTime = -10;
+    this.#lastSparksTime = -10;
     this.#wasInStepRange = false;
     this.#evacuationSirenActive = false;
     this.#paused = false;
@@ -1076,6 +1082,182 @@ export class HorrorAudio {
       src.start(now);
       src.stop(now + 0.27);
     }
+  }
+
+  /** Plays the opening slice (0.0s - ~2.0s) of metal_locker.mp3 routed through #visorFilter. */
+  playLockerOpen() {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.#ctx.currentTime;
+    const buffer = this.#decodedBuffers.get('metal_locker');
+    if (buffer && buffer.duration > 0.25) {
+      const sliceLen = Math.min(2.0, buffer.duration);
+      this.#playSlicedBuffer({
+        buffer,
+        startTime: now,
+        offsetSec: 0,
+        sliceDurationSec: sliceLen,
+        playbackRate: randomRange(0.96, 1.04),
+        peakGain: 0.36,
+        fadeInSec: 0.015,
+        fadeOutSec: 0.16,
+        destNode: this.#visorFilter,
+        kind: 'locker',
+      });
+      return;
+    }
+
+    this.#playMetallicCreakFallback(now, 210, 145);
+  }
+
+  /** Plays the closing clank slice (2.5s+) of metal_locker.mp3 routed through #visorFilter. */
+  playLockerClose() {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.#ctx.currentTime;
+    const buffer = this.#decodedBuffers.get('metal_locker');
+    if (buffer && buffer.duration > 2.75) {
+      const offsetSec = 2.5;
+      const sliceLen = Math.min(
+        2.6,
+        Math.max(0.2, buffer.duration - offsetSec),
+      );
+      this.#playSlicedBuffer({
+        buffer,
+        startTime: now,
+        offsetSec,
+        sliceDurationSec: sliceLen,
+        playbackRate: randomRange(0.96, 1.04),
+        peakGain: 0.36,
+        fadeInSec: 0.03,
+        fadeOutSec: 0.18,
+        destNode: this.#visorFilter,
+        kind: 'locker',
+      });
+      return;
+    }
+
+    this.#playMetallicCreakFallback(now, 165, 82);
+  }
+
+  /** Cooldown-gated (>= 1.1s) randomized 0.8-1.5s electrical arc slice through #visorFilter. */
+  playElectricSparks(intensity = 1.0) {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.#ctx.currentTime;
+    if (now - this.#lastSparksTime < 1.1) return;
+    this.#lastSparksTime = now;
+
+    const clamped = Math.max(0.25, Math.min(1.25, intensity));
+    const buffer = this.#decodedBuffers.get('electric_sparks');
+    if (buffer && buffer.duration > 0.3) {
+      const sliceLen = Math.min(randomRange(0.8, 1.5), buffer.duration);
+      const maxOffset = Math.max(0, buffer.duration - sliceLen);
+      this.#playSlicedBuffer({
+        buffer,
+        startTime: now,
+        offsetSec: Math.random() * maxOffset,
+        sliceDurationSec: sliceLen,
+        playbackRate: randomRange(0.94, 1.08),
+        peakGain: 0.24 * clamped,
+        fadeInSec: 0.02,
+        fadeOutSec: 0.14,
+        destNode: this.#visorFilter,
+        kind: 'sparks',
+      });
+      return;
+    }
+
+    if (this.#noiseBuffer && this.#visorFilter) {
+      const src = this.#ctx.createBufferSource();
+      src.buffer = this.#noiseBuffer;
+      const bp = this.#ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(3400, now);
+      bp.Q.value = 3.2;
+      const gain = this.#ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.18 * clamped, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      src.connect(bp);
+      bp.connect(gain);
+      gain.connect(this.#visorFilter);
+      src.start(now);
+      src.stop(now + 0.24);
+    }
+  }
+
+  /** Plays heavy airlock_door.mp3 impact when Phase 3 evacuation unlocks the exit. */
+  playAirlockUnlock() {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.#ctx.currentTime;
+    const buffer = this.#decodedBuffers.get('airlock_door');
+    if (buffer && buffer.duration > 0.15) {
+      this.#playSlicedBuffer({
+        buffer,
+        startTime: now,
+        offsetSec: 0,
+        sliceDurationSec: Math.min(1.2, buffer.duration),
+        playbackRate: 0.98,
+        peakGain: 0.44,
+        fadeInSec: 0.01,
+        fadeOutSec: 0.12,
+        destNode: this.#visorFilter,
+        kind: 'airlock',
+      });
+      return;
+    }
+
+    this.#playMetallicCreakFallback(now, 140, 58);
+  }
+
+  #playMetallicCreakFallback(now, startFreq, endFreq) {
+    if (!this.#ctx || !this.#visorFilter) return;
+    const osc = this.#ctx.createOscillator();
+    const gain = this.#ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.26);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.16, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc.connect(gain);
+    gain.connect(this.#visorFilter);
+    osc.start(now);
+    osc.stop(now + 0.3);
   }
 
   /** Loops warning_siren_loopable.mp3 through #visorFilter when all 3 breakers unlock the airlock. */

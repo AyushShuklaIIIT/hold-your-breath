@@ -106,3 +106,138 @@ export function buildWallValveManifold(world, parent, x, z, wallDx, wallDz) {
 
   parent.add([pipe, junctionBox, valveWheel]);
 }
+
+/**
+ * Interactive thin-slab rust_metal hiding locker with a hinged ventilation-slit front door.
+ * Built from thin wall slabs so interior faces never backface-cull when hiding inside.
+ */
+export function buildHidingLocker(world, parent, cfg) {
+  const root = world.addContainer(cfg.x, 0, cfg.z);
+  root.setRotation(0, cfg.facingYaw, 0);
+
+  // Outer & interior thin slabs (depth 0.92m, width 0.94m, height 2.32m; local -Z is front).
+  const backWall = world
+    .addBox(0, 1.16, 0.43, 0.94, 2.32, 0.06, 'rust_metal')
+    .setTextureRepeat(1, 2)
+    .setTint(0x2a3038);
+  const leftWall = world
+    .addBox(-0.44, 1.16, 0, 0.06, 2.32, 0.92, 'rust_metal')
+    .setTextureRepeat(1, 2)
+    .setTint(0x545f6c);
+  const rightWall = world
+    .addBox(0.44, 1.16, 0, 0.06, 2.32, 0.92, 'rust_metal')
+    .setTextureRepeat(1, 2)
+    .setTint(0x545f6c);
+  const topRoof = world
+    .addBox(0, 2.29, 0, 0.94, 0.06, 0.92, 'rust_metal')
+    .setTint(0x46505c);
+  const floorPlate = world
+    .addBox(0, 0.03, 0, 0.94, 0.06, 0.92, 'rust_metal')
+    .setTint(0x242a32);
+
+  // Subtle dark-rust exterior frame trim offset cleanly proud of the jambs to avoid coplanar z-fighting.
+  const leftJamb = world
+    .addBox(-0.445, 1.12, -0.475, 0.068, 2.22, 0.03, 'rust_metal')
+    .setTint(0x6e473b);
+  const rightJamb = world
+    .addBox(0.445, 1.12, -0.475, 0.068, 2.22, 0.03, 'rust_metal')
+    .setTint(0x6e473b);
+  const topHeader = world
+    .addBox(0, 2.275, -0.475, 0.955, 0.085, 0.035, 'rust_metal')
+    .setTint(0x6e473b);
+
+  // Hinged door pivot at front-left jamb: positive rotationY swings outward into -Z corridor.
+  const doorPivot = world.addContainer(-0.41, 0, -0.43);
+  const doorLower = world
+    .addBox(0.41, 0.72, 0, 0.82, 1.32, 0.045, 'rust_metal')
+    .setTextureRepeat(1, 1.2)
+    .setTint(0x67727f);
+  const doorUpper = world
+    .addBox(0.41, 2.05, 0, 0.82, 0.42, 0.045, 'rust_metal')
+    .setTint(0x67727f);
+  const stileLeft = world
+    .addBox(0.055, 1.61, 0, 0.11, 0.46, 0.045, 'rust_metal')
+    .setTint(0x5c6672);
+  const stileRight = world
+    .addBox(0.765, 1.61, 0, 0.11, 0.46, 0.045, 'rust_metal')
+    .setTint(0x5c6672);
+  const handle = world
+    .addBox(0.73, 1.18, -0.038, 0.035, 0.18, 0.04, 'rust_metal')
+    .setTint(0xa0aab6);
+
+  // 4 horizontal ventilation slit louvres framing eye level (y ~ 1.65m).
+  const slitYs = [1.43, 1.52, 1.73, 1.81];
+  const slitMeshes = slitYs.map((sy) =>
+    world.addBox(0.41, sy, 0, 0.6, 0.022, 0.03, 'rust_metal').setTint(0x3a424c),
+  );
+
+  doorPivot.add([
+    doorLower,
+    doorUpper,
+    stileLeft,
+    stileRight,
+    handle,
+    ...slitMeshes,
+  ]);
+  root.add([
+    backWall,
+    leftWall,
+    rightWall,
+    topRoof,
+    floorPlate,
+    leftJamb,
+    rightJamb,
+    topHeader,
+    doorPivot,
+  ]);
+  parent.add(root);
+
+  return { root, doorPivot };
+}
+
+/**
+ * Wall-mounted Central Security Override Terminal console with CRT glow screen and 1 status light.
+ */
+export function buildOverrideTerminal(world, parent, cfg) {
+  const outDx = -cfg.wallDx;
+  const outDz = -cfg.wallDz;
+  const facingYaw = Math.atan2(-outDx, -outDz);
+  const mountX = cfg.x + cfg.wallDx * 0.64;
+  const mountZ = cfg.z + cfg.wallDz * 0.64;
+
+  const root = world.addContainer(mountX, 0, mountZ);
+  root.setRotation(0, facingYaw, 0);
+
+  const cabinet = world
+    .addBox(0, 0.98, 0.05, 1.04, 1.96, 0.56, 'concrete_dirty')
+    .setTextureRepeat(1, 1.5)
+    .setTint(0x47525e);
+  const desk = world
+    .addBox(0, 0.92, -0.26, 0.96, 0.14, 0.34, 'rust_metal')
+    .setTint(0x7c8694);
+  const screenBezel = world
+    .addBox(0, 1.46, -0.24, 0.72, 0.48, 0.08, 'rust_metal')
+    .setTint(0x28303a);
+  const screenMesh = world
+    .addBox(0, 1.46, -0.285, 0.58, 0.34, 0.025)
+    .setTint(0x475569)
+    .setLighting(false)
+    .setGlow(0.2);
+  const conduit = world
+    .addCylinder(0.28, 2.55, 0.12, 0.05, 1.25, 'rust_metal', null, 8)
+    .setTint(0x7c8694);
+
+  root.add([cabinet, desk, screenBezel, screenMesh, conduit]);
+  parent.add(root);
+
+  const light = world.addLight(
+    cfg.x - cfg.wallDx * 0.15,
+    1.55,
+    cfg.z - cfg.wallDz * 0.15,
+    5.2,
+    0x475569,
+    0.5,
+  );
+
+  return { root, screenMesh, light };
+}

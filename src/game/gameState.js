@@ -16,6 +16,9 @@ export const gameState = {
   caught: false,
   breakersDone: 0,
   breakersTotal: 3,
+  phase: 1,
+  overrideProgress: 0,
+  inLocker: false,
   exitUnlocked: false,
   escaped: false,
   elapsedSeconds: 0,
@@ -63,6 +66,9 @@ export function resetGameState() {
   gameState.caught = false;
   gameState.breakersDone = 0;
   gameState.breakersTotal = 3;
+  gameState.phase = 1;
+  gameState.overrideProgress = 0;
+  gameState.inLocker = false;
   gameState.exitUnlocked = false;
   gameState.escaped = false;
   gameState.elapsedSeconds = 0;

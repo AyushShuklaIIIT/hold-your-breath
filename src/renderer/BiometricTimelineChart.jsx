@@ -18,6 +18,10 @@ function getEventMarkerStyle(type) {
   switch (type) {
     case 'BREAKER':
       return { color: '#4ade80', shape: 'diamond' };
+    case 'OVERRIDE':
+      return { color: '#f59e0b', shape: 'diamond' };
+    case 'LOCKER':
+      return { color: '#94a3b8', shape: 'dot' };
     case 'FEAR':
     case 'SURPRISE':
     case 'PANIC_SPIKE':

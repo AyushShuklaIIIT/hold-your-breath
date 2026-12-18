@@ -220,6 +220,22 @@ body,
   color: #86efac;
 }
 
+.visor-objective.objective-override {
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fcd34d;
+}
+
+.visor-objective.objective-red-alert {
+  border-color: rgba(239, 68, 68, 0.72);
+  color: #fca5a5;
+  background: rgba(69, 10, 10, 0.62);
+}
+
+.compass-arrow.text-override,
+.compass-target.text-override {
+  color: #fbbf24;
+}
+
 .visor-vitals-block {
   display: flex;
   flex-direction: column;
