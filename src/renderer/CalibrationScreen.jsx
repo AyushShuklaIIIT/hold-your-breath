@@ -22,6 +22,7 @@ export function CalibrationScreen({
     holding: Boolean(bioState.isHoldingBreath),
     blinking: Boolean(bioState.isBlinking),
     pulseBpm: Math.round(bioState.pulseBpm || 0),
+    restingBpm: bioState.restingBpm,
   }));
   const [hintBanner, setHintBanner] = useState(
     bioState.warningHint ||
@@ -64,15 +65,18 @@ export function CalibrationScreen({
       const nextHolding = Boolean(bioState.isHoldingBreath);
       const nextBlinking = Boolean(bioState.isBlinking);
       const nextPulse = Math.round(bioState.pulseBpm || 0);
+      const nextResting = bioState.restingBpm ?? null;
       setLiveTelemetry((prev) =>
         prev.holding === nextHolding &&
         prev.blinking === nextBlinking &&
-        prev.pulseBpm === nextPulse
+        prev.pulseBpm === nextPulse &&
+        prev.restingBpm === nextResting
           ? prev
           : {
               holding: nextHolding,
               blinking: nextBlinking,
               pulseBpm: nextPulse,
+              restingBpm: nextResting,
             },
       );
 
@@ -272,7 +276,11 @@ export function CalibrationScreen({
             <span className="calib-cell-label">PULSE</span>
             <span className="calib-cell-value">
               {liveTelemetry.pulseBpm > 0
-                ? `${liveTelemetry.pulseBpm} BPM`
+                ? `${liveTelemetry.pulseBpm} BPM${
+                    liveTelemetry.restingBpm
+                      ? ` (BASE ${liveTelemetry.restingBpm})`
+                      : ''
+                  }`
                 : '--'}
             </span>
           </div>

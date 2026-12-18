@@ -48,7 +48,12 @@ const EXIT_REACH_RANGE = 2.0;
 const CAMERA_PUNCH_DURATION = 0.12;
 const EXHALE_GASP_HOLD_THRESHOLD = 2.0;
 const POWER_NOTICE_DURATION = 3.0;
+const VISOR_ALERT_DURATION = 2.5;
 const JUMPSCARE_DURATION = 1.5;
+const BPM_SAMPLE_CAP = 600;
+const BIO_EVENT_CAP = 48;
+const BASE_FOG_FAR = 16.5;
+const PANIC_FOG_SHRINK = 2.2;
 
 const TEXTURE_BASE = `${import.meta.env.BASE_URL}assets/textures/`;
 const FACILITY_TEXTURES = [
@@ -173,6 +178,28 @@ export class PlayScene extends Phaser.Scene {
     this.peakBpm = null;
     this.totalBlinks = 0;
     this.longestHoldSec = 0;
+    this.panicLevel = 0;
+    this.visorAlertTimer = 0;
+    this.panicSpikeCooldown = 0;
+    this.vocalAlertCooldown = 0;
+    this.exprSpikeDwellSec = 0;
+    this.prevMockPanicSpike = false;
+    this.bpmSampleTimer = 0;
+    this.bpmSampleCount = 0;
+    this.bioEventCount = 0;
+    this.panicSpikes = 0;
+    this.vocalAlerts = 0;
+    this.lastFogFar = BASE_FOG_FAR;
+    this.bpmSamplePool = Array.from({ length: BPM_SAMPLE_CAP }, () => ({
+      t: 0,
+      bpm: null,
+      panic: 0,
+    }));
+    this.bioEventPool = Array.from({ length: BIO_EVENT_CAP }, () => ({
+      t: 0,
+      type: '',
+      label: '',
+    }));
 
     // Pre-allocated scratch structs to keep update() allocation-free.
     this.playerSpawn = { x: 0, z: 0 };
@@ -238,6 +265,18 @@ export class PlayScene extends Phaser.Scene {
     this.peakBpm = null;
     this.totalBlinks = 0;
     this.longestHoldSec = 0;
+    this.panicLevel = 0;
+    this.visorAlertTimer = 0;
+    this.panicSpikeCooldown = 0;
+    this.vocalAlertCooldown = 0;
+    this.exprSpikeDwellSec = 0;
+    this.prevMockPanicSpike = false;
+    this.bpmSampleTimer = 0;
+    this.bpmSampleCount = 0;
+    this.bioEventCount = 0;
+    this.panicSpikes = 0;
+    this.vocalAlerts = 0;
+    this.lastFogFar = BASE_FOG_FAR;
   }
 
   preload() {
@@ -383,8 +422,19 @@ export class PlayScene extends Phaser.Scene {
         gameState.powerNotice = '';
       }
     }
+    if (this.visorAlertTimer > 0) {
+      this.visorAlertTimer = Math.max(0, this.visorAlertTimer - dt);
+      if (this.visorAlertTimer <= 0) {
+        gameState.visorAlert = '';
+      }
+    }
 
-    if (bioState.mode === 'live' && bioState.pulseBpm > 0) {
+    const validLivePulse =
+      bioState.mode === 'live' &&
+      bioState.pulseBpm >= 40 &&
+      bioState.pulseBpm <= 185 &&
+      (bioState.pulseStable || bioState.pulseConfidence >= 40);
+    if (validLivePulse) {
       const bpm = Math.round(bioState.pulseBpm);
       this.peakBpm = this.peakBpm === null ? bpm : Math.max(this.peakBpm, bpm);
     }
@@ -401,6 +451,7 @@ export class PlayScene extends Phaser.Scene {
       this.stalkerPos.x,
       this.stalkerPos.z,
     );
+    this.#updatePanicDirector(dt, preStalkerDist, validLivePulse);
     this.#updateFlashlightAndFill(time, dt, preStalkerDist);
     this.#updateCorridorFixtures(time);
     this.#updateAntiSpam(dt, time);
@@ -440,6 +491,20 @@ export class PlayScene extends Phaser.Scene {
       this.heardAlertTimer > 0 && (!silentBreath || noisyOverride);
     gameState.raggedBreathAlert = this.raggedBreathTimer > 0;
     gameState.elapsedSeconds = this.elapsedSeconds;
+    gameState.panicLevel = this.panicLevel;
+    gameState.restingBpm =
+      bioState.mode === 'live' ? bioState.restingBpm : null;
+    gameState.dominantExpression = bioState.dominantExpression;
+
+    if (this.bpmSampleCount === 0) {
+      this.#recordBpmSample(validLivePulse);
+    } else {
+      this.bpmSampleTimer += dt;
+      if (this.bpmSampleTimer >= 1.0) {
+        this.bpmSampleTimer -= 1.0;
+        this.#recordBpmSample(validLivePulse);
+      }
+    }
     this.#syncRunStats();
 
     this.audioInput.mode = bioState.mode;
@@ -515,6 +580,19 @@ export class PlayScene extends Phaser.Scene {
     this.peakBpm = null;
     this.totalBlinks = 0;
     this.longestHoldSec = 0;
+    this.panicLevel = 0;
+    this.visorAlertTimer = 0;
+    this.panicSpikeCooldown = 0;
+    this.vocalAlertCooldown = 0;
+    this.exprSpikeDwellSec = 0;
+    this.prevMockPanicSpike = false;
+    this.bpmSampleTimer = 0;
+    this.bpmSampleCount = 0;
+    this.bioEventCount = 0;
+    this.panicSpikes = 0;
+    this.vocalAlerts = 0;
+    this.lastFogFar = BASE_FOG_FAR;
+    this.world.setFog(0x05070c, 3.2, BASE_FOG_FAR);
     this.wasBlinking = false;
     this.lastBlinkCount = 0;
     this.wasHoldingBreath = false;
@@ -1259,9 +1337,168 @@ export class PlayScene extends Phaser.Scene {
         : -Math.max(0, Math.sin(time * 0.041)) * closeRatio * 0.65;
     const panicDrop =
       this.stalkerState === 'CHASE' && Math.sin(time * 0.07) > 0.88 ? -1.1 : 0;
+    const panicTremor = -this.panicLevel * 0.45;
     this.flashlight.setIntensity(
-      Math.max(1.15, baseFlicker + proximityDip + panicDrop),
+      Math.max(1.15, baseFlicker + proximityDip + panicDrop + panicTremor),
     );
+  }
+
+  #setVisorAlert(message) {
+    this.visorAlertTimer = VISOR_ALERT_DURATION;
+    gameState.visorAlert = message;
+  }
+
+  #recordBpmSample(validLivePulse) {
+    if (this.bpmSampleCount >= BPM_SAMPLE_CAP) return;
+    const slot = this.bpmSamplePool[this.bpmSampleCount];
+    slot.t = Math.round(this.elapsedSeconds);
+    slot.bpm = validLivePulse ? Math.round(bioState.pulseBpm) : null;
+    slot.panic = Number(this.panicLevel.toFixed(2));
+    this.bpmSampleCount += 1;
+    gameState.runStats.bpmSamples.push(slot);
+    gameState.runStats.bpmSampleCount = this.bpmSampleCount;
+  }
+
+  #recordBioEvent(type, label) {
+    if (this.bioEventCount >= BIO_EVENT_CAP) return;
+    const slot = this.bioEventPool[this.bioEventCount];
+    slot.t = Number(this.elapsedSeconds.toFixed(1));
+    slot.type = type;
+    slot.label = label;
+    this.bioEventCount += 1;
+    gameState.runStats.bioEvents.push(slot);
+    gameState.runStats.bioEventCount = this.bioEventCount;
+  }
+
+  #updatePanicDirector(dt, dist, validLivePulse) {
+    if (this.panicSpikeCooldown > 0) {
+      this.panicSpikeCooldown = Math.max(0, this.panicSpikeCooldown - dt);
+    }
+    if (this.vocalAlertCooldown > 0) {
+      this.vocalAlertCooldown = Math.max(0, this.vocalAlertCooldown - dt);
+    }
+
+    const proxContrib =
+      Math.max(0, (1 - dist / 12) * 0.28) +
+      (this.stalkerState === 'CHASE' ? 0.22 : 0);
+
+    let rawPanic = 0;
+    if (bioState.mode === 'live') {
+      let hrPanic = 0;
+      if (
+        validLivePulse &&
+        typeof bioState.restingBpm === 'number' &&
+        bioState.restingBpm > 0
+      ) {
+        const bpmDelta = bioState.pulseBpm - bioState.restingBpm;
+        hrPanic = Phaser.Math.Clamp((bpmDelta - 8) / 12, 0, 1);
+      }
+
+      let exprPanic = 0;
+      if (bioState.expressionStable) {
+        exprPanic = Math.max(
+          0,
+          (bioState.fearScore - 20) / 50,
+          (bioState.surpriseScore - 25) / 50,
+        );
+      }
+
+      rawPanic = Math.min(
+        1,
+        hrPanic * 0.72 + Math.min(1, exprPanic) * 0.45 + proxContrib,
+      );
+    } else {
+      rawPanic = bioState.mockPanicSpike
+        ? Math.max(0.92, proxContrib)
+        : Math.min(0.65, proxContrib);
+    }
+
+    this.panicLevel = Phaser.Math.Linear(
+      this.panicLevel,
+      rawPanic,
+      Math.min(1, dt * 2.5),
+    );
+
+    const targetFogFar = BASE_FOG_FAR - this.panicLevel * PANIC_FOG_SHRINK;
+    if (this.world && Math.abs(targetFogFar - this.lastFogFar) >= 0.08) {
+      this.lastFogFar = targetFogFar;
+      this.world.setFog(0x05070c, 3.2, targetFogFar);
+    }
+
+    const cam = this.world.camera;
+    const px = cam.x;
+    const pz = cam.z;
+
+    const liveFearHit =
+      bioState.mode === 'live' &&
+      bioState.expressionStable &&
+      bioState.fearScore >= 38;
+    const liveSurpriseHit =
+      bioState.mode === 'live' &&
+      bioState.expressionStable &&
+      bioState.surpriseScore >= 45;
+    const mockSpikeEdge =
+      bioState.mode !== 'live' &&
+      bioState.mockPanicSpike &&
+      !this.prevMockPanicSpike;
+    this.prevMockPanicSpike = Boolean(bioState.mockPanicSpike);
+
+    if (liveFearHit || liveSurpriseHit) {
+      this.exprSpikeDwellSec += dt;
+    } else {
+      this.exprSpikeDwellSec = 0;
+    }
+
+    if (
+      (this.exprSpikeDwellSec >= 0.2 || mockSpikeEdge) &&
+      this.panicSpikeCooldown <= 0
+    ) {
+      this.panicSpikeCooldown = 8.0;
+      this.exprSpikeDwellSec = 0;
+      this.panicSpikes += 1;
+
+      const eventType = liveFearHit
+        ? 'FEAR'
+        : liveSurpriseHit
+          ? 'SURPRISE'
+          : 'PANIC_SPIKE';
+      const eventLabel = liveFearHit
+        ? 'FEAR'
+        : liveSurpriseHit
+          ? 'SURPRISE'
+          : 'PANIC';
+      const visorNotice = liveFearHit
+        ? 'BIOMETRIC ANOMALY: FEAR SPIKE'
+        : liveSurpriseHit
+          ? 'STARTLE DETECTED'
+          : 'BIOMETRIC ANOMALY: PANIC SPIKE';
+
+      this.#recordBioEvent(eventType, eventLabel);
+      this.#setVisorAlert(visorNotice);
+      this.horrorAudio.playBoneCrack(Math.max(0.28, 1 - dist / 16));
+
+      if (this.graceTimer <= 0) {
+        this.timeSinceCloseEncounter = 0;
+        if (dist <= 16.0 && this.stalkerState !== 'CHASE') {
+          this.heardAlertTimer = Math.max(this.heardAlertTimer, 2.0);
+          this.investigateTarget.x = px;
+          this.investigateTarget.z = pz;
+          this.stalkerInvestigateTimer = 5.5;
+          this.stalkerJunctionPauseTimer = 0;
+          this.stalkerState = 'INVESTIGATE';
+          this.#computePathTo(px, pz);
+        }
+      }
+    }
+
+    if (bioState.isTalking && this.vocalAlertCooldown <= 0) {
+      this.vocalAlertCooldown = 5.0;
+      this.vocalAlerts += 1;
+      this.#recordBioEvent('VOCAL', 'VOCAL');
+      this.#setVisorAlert('VOCAL SIGNATURE DETECTED');
+      this.stalkerSawAlcoveEntry = true;
+      this.#alertStalkerToPosition(px, pz, true, 7.0);
+    }
   }
 
   #updateAntiSpam(dt, time) {
@@ -1394,6 +1631,7 @@ export class PlayScene extends Phaser.Scene {
     if (!blinkTriggered) return;
 
     this.totalBlinks += 1;
+    this.#recordBioEvent('BLINK', 'BLINK');
     this.stalkerBlinkEvent = true;
     this.blinkDarkTimer = BLINK_BLACKOUT_DURATION;
     if (this.blinkOverlay) {
@@ -1553,6 +1791,7 @@ export class PlayScene extends Phaser.Scene {
     gameState.interactProgress = 0;
 
     this.horrorAudio.playBreakerClank();
+    this.#recordBioEvent('BREAKER', b.label);
 
     if (this.breakersDone >= this.breakers.length && this.exitDoor) {
       this.exitDoor.unlocked = true;
@@ -1712,11 +1951,17 @@ export class PlayScene extends Phaser.Scene {
       this.hearingRepathTimer = Math.max(0, this.hearingRepathTimer - dt);
     }
 
-    const speedMult = 1 + this.breakersDone * 0.04;
-    const chaseSpeed = Math.min(
+    const speedMult =
+      (1 + this.breakersDone * 0.04) * (1 + this.panicLevel * 0.06);
+    const baseChase = Math.min(
       PLAYER_SPEED * 0.85,
-      STALKER_CHASE_SPEED * speedMult,
+      STALKER_CHASE_SPEED * (1 + this.breakersDone * 0.04),
     );
+    const chaseSpeed = Math.min(
+      PLAYER_SPEED * 0.9,
+      baseChase * (1 + this.panicLevel * 0.06),
+    );
+    const panicHearingMult = 1 + this.panicLevel * 0.18;
 
     const silentBreath =
       bioState.isHoldingBreath &&
@@ -1766,12 +2011,15 @@ export class PlayScene extends Phaser.Scene {
 
     const hidingSilent = hiding && silentBreath && !loudTalk && !flinch;
     const closeSoundHeard =
-      dist <= 6.5 && !hidingSilent && (!silentBreath || loudTalk || flinch);
+      dist <= 6.5 * panicHearingMult &&
+      !hidingSilent &&
+      (!silentBreath || loudTalk || flinch);
 
     // Hearing detection: silentBreath silences normal breathing & steps, not talking, flinches, or gasps.
     const noisyBreath = !silentBreath && loudGasp;
     if (noisyBreath || loudTalk || flinch) {
-      const alertRange = noisyBreath ? 22 : loudTalk ? 16 : 13;
+      const alertRange =
+        (noisyBreath ? 22 : loudTalk ? 16 : 13) * panicHearingMult;
       if (dist <= alertRange) {
         this.heardAlertTimer = 2.0;
         this.investigateTarget.x = px;
@@ -1798,7 +2046,8 @@ export class PlayScene extends Phaser.Scene {
         this.#computePathTo(px, pz);
       }
     } else if (!silentBreath) {
-      const breathRange = movingNow && !hiding ? 11.0 : 7.0;
+      const breathRange =
+        (movingNow && !hiding ? 11.0 : 7.0) * panicHearingMult;
       if (dist <= breathRange) {
         if (hiding) {
           this.stalkerSawAlcoveEntry = true;
@@ -2465,8 +2714,8 @@ export class PlayScene extends Phaser.Scene {
     );
     this.pitch = Phaser.Math.Clamp(
       this.jumpscareStartPitch +
-      (targetPitch - this.jumpscareStartPitch) * whip +
-      shakePitch,
+        (targetPitch - this.jumpscareStartPitch) * whip +
+        shakePitch,
       -MAX_PITCH,
       MAX_PITCH,
     );
@@ -2505,18 +2754,27 @@ export class PlayScene extends Phaser.Scene {
     gameState.runStats.breakersRestored = this.breakersDone;
     gameState.runStats.breakersTotal = this.breakers.length;
     gameState.runStats.peakBpm = this.peakBpm;
+    gameState.runStats.restingBpm =
+      bioState.mode === 'live' ? bioState.restingBpm : null;
     gameState.runStats.totalBlinks = this.totalBlinks;
     gameState.runStats.longestHoldSec = this.longestHoldSec;
+    gameState.runStats.panicSpikes = this.panicSpikes;
+    gameState.runStats.vocalAlerts = this.vocalAlerts;
+    gameState.runStats.bpmSampleCount = this.bpmSampleCount;
+    gameState.runStats.bioEventCount = this.bioEventCount;
   }
 
   #triggerCaught() {
+    this.#recordBioEvent('CAUGHT', 'CAUGHT');
     this.#syncRunStats();
     gameState.jumpscare = false;
     gameState.caught = true;
     gameState.interactPrompt = '';
     gameState.interactProgress = 0;
     gameState.powerNotice = '';
+    gameState.visorAlert = '';
     this.powerNoticeTimer = 0;
+    this.visorAlertTimer = 0;
     if (this.blinkOverlay) {
       this.blinkOverlay.setVisible(false);
     }
@@ -2534,13 +2792,16 @@ export class PlayScene extends Phaser.Scene {
   }
 
   #triggerEscaped() {
+    this.#recordBioEvent('ESCAPED', 'ESCAPED');
     this.#syncRunStats();
     gameState.escaped = true;
     gameState.elapsedSeconds = this.elapsedSeconds;
     gameState.interactPrompt = '';
     gameState.interactProgress = 0;
     gameState.powerNotice = '';
+    gameState.visorAlert = '';
     this.powerNoticeTimer = 0;
+    this.visorAlertTimer = 0;
     this.horrorAudio.setEnded(true);
     this.horrorAudio.playEscapeChime();
     this.#releasePointerLock();
@@ -2579,7 +2840,7 @@ export class PlayScene extends Phaser.Scene {
     try {
       const lockPromise = canvas.requestPointerLock?.();
       if (lockPromise && typeof lockPromise.catch === 'function') {
-        lockPromise.catch(() => { });
+        lockPromise.catch(() => {});
       }
     } catch {
       // Ignore transient pointer lock rejections right after ESC
@@ -2709,6 +2970,18 @@ export class PlayScene extends Phaser.Scene {
     this.keys = null;
     this.#resetStalkerAIState(0, 0);
     this.wasRepairingBreaker = false;
+    this.panicLevel = 0;
+    this.visorAlertTimer = 0;
+    this.panicSpikeCooldown = 0;
+    this.vocalAlertCooldown = 0;
+    this.exprSpikeDwellSec = 0;
+    this.prevMockPanicSpike = false;
+    this.bpmSampleTimer = 0;
+    this.bpmSampleCount = 0;
+    this.bioEventCount = 0;
+    this.panicSpikes = 0;
+    this.vocalAlerts = 0;
+    this.lastFogFar = BASE_FOG_FAR;
     this.roamNodes = [];
     this.patrolCells = [];
     this.breakers = [];

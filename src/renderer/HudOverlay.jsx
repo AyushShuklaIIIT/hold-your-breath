@@ -4,10 +4,25 @@ import { gameState } from '../game/gameState.js';
 import { CaughtOverlay } from './CaughtOverlay.jsx';
 import { EscapedOverlay } from './EscapedOverlay.jsx';
 
-const HUD_POLL_MS = 100; // 10 Hz max React HUD polling rate
+const HUD_POLL_MS = 100;
 const FALLBACK_BANNER_MS = 5000;
+const EMPTY_TIMELINE = [];
 
 function readHudSnapshot() {
+  const runEnded = Boolean(gameState.caught || gameState.escaped);
+  const sampleCount = runEnded
+    ? Math.min(
+        gameState.runStats.bpmSampleCount,
+        gameState.runStats.bpmSamples.length,
+      )
+    : 0;
+  const eventCount = runEnded
+    ? Math.min(
+        gameState.runStats.bioEventCount,
+        gameState.runStats.bioEvents.length,
+      )
+    : 0;
+
   return {
     mode: bioState.mode,
     breathMotion: Number(bioState.breathMotion.toFixed(2)),
@@ -15,6 +30,9 @@ function readHudSnapshot() {
     isBlinking: bioState.isBlinking,
     isTalking: bioState.isTalking,
     pulseBpm: Math.round(bioState.pulseBpm),
+    restingBpm: gameState.restingBpm,
+    panicPct: Math.round((gameState.panicLevel || 0) * 100),
+    dominantExpression: gameState.dominantExpression,
     excessiveMotion: bioState.excessiveMotion,
     oxygen: Math.round(gameState.oxygen),
     stalkerState: gameState.stalkerState,
@@ -38,14 +56,34 @@ function readHudSnapshot() {
     compassLabel: gameState.compassLabel,
     compassDist: gameState.compassDist,
     powerNotice: gameState.powerNotice,
+    visorAlert: gameState.visorAlert,
     warningHint: bioState.warningHint,
     runStats: {
       durationSec: Number(gameState.runStats.durationSec.toFixed(1)),
       breakersRestored: gameState.runStats.breakersRestored,
       breakersTotal: gameState.runStats.breakersTotal,
       peakBpm: gameState.runStats.peakBpm,
+      restingBpm: gameState.runStats.restingBpm,
       totalBlinks: gameState.runStats.totalBlinks,
       longestHoldSec: Number(gameState.runStats.longestHoldSec.toFixed(1)),
+      panicSpikes: gameState.runStats.panicSpikes,
+      vocalAlerts: gameState.runStats.vocalAlerts,
+      bpmSampleCount: sampleCount,
+      bioEventCount: eventCount,
+      bpmSamples: runEnded
+        ? gameState.runStats.bpmSamples.slice(0, sampleCount).map((s) => ({
+            t: s.t,
+            bpm: s.bpm,
+            panic: s.panic,
+          }))
+        : EMPTY_TIMELINE,
+      bioEvents: runEnded
+        ? gameState.runStats.bioEvents.slice(0, eventCount).map((e) => ({
+            t: e.t,
+            type: e.type,
+            label: e.label,
+          }))
+        : EMPTY_TIMELINE,
     },
   };
 }
@@ -58,6 +96,9 @@ function isSameSnapshot(a, b) {
     a.isBlinking === b.isBlinking &&
     a.isTalking === b.isTalking &&
     a.pulseBpm === b.pulseBpm &&
+    a.restingBpm === b.restingBpm &&
+    a.panicPct === b.panicPct &&
+    a.dominantExpression === b.dominantExpression &&
     a.excessiveMotion === b.excessiveMotion &&
     a.oxygen === b.oxygen &&
     a.stalkerState === b.stalkerState &&
@@ -79,13 +120,21 @@ function isSameSnapshot(a, b) {
     a.compassLabel === b.compassLabel &&
     a.compassDist === b.compassDist &&
     a.powerNotice === b.powerNotice &&
+    a.visorAlert === b.visorAlert &&
     a.warningHint === b.warningHint &&
     a.runStats.durationSec === b.runStats.durationSec &&
     a.runStats.breakersRestored === b.runStats.breakersRestored &&
     a.runStats.breakersTotal === b.runStats.breakersTotal &&
     a.runStats.peakBpm === b.runStats.peakBpm &&
+    a.runStats.restingBpm === b.runStats.restingBpm &&
     a.runStats.totalBlinks === b.runStats.totalBlinks &&
-    a.runStats.longestHoldSec === b.runStats.longestHoldSec
+    a.runStats.longestHoldSec === b.runStats.longestHoldSec &&
+    a.runStats.panicSpikes === b.runStats.panicSpikes &&
+    a.runStats.vocalAlerts === b.runStats.vocalAlerts &&
+    a.runStats.bpmSampleCount === b.runStats.bpmSampleCount &&
+    a.runStats.bioEventCount === b.runStats.bioEventCount &&
+    a.runStats.bpmSamples.length === b.runStats.bpmSamples.length &&
+    a.runStats.bioEvents.length === b.runStats.bioEvents.length
   );
 }
 
@@ -243,18 +292,38 @@ export function HudOverlay({ paused = false, onRestartRun, onQuitToTitle }) {
           </div>
 
           <div className="visor-vitals-block">
-            <span className="visor-mode-pill">
-              {hud.mode === 'live' ? 'BIOMETRIC' : 'SIMULATED'}
-            </span>
-            <span className="visor-bpm">
-              {hud.pulseBpm > 0 ? `${hud.pulseBpm} BPM` : '-- BPM'}
-            </span>
+            <div className="visor-vitals-top">
+              <span className="visor-mode-pill">
+                {hud.mode === 'live' ? 'BIOMETRIC' : 'SIMULATED'}
+              </span>
+              <span className="visor-bpm">
+                {hud.pulseBpm > 0 ? `${hud.pulseBpm} BPM` : '-- BPM'}
+              </span>
+            </div>
+            <div className="visor-panic-row">
+              <span className="visor-panic-label">
+                {hud.restingBpm ? `REST ${hud.restingBpm}` : 'PANIC'}
+              </span>
+              <div className="visor-panic-track">
+                <div
+                  className={`visor-panic-fill${hud.panicPct >= 65 ? ' is-high' : ''}`}
+                  style={{ width: `${hud.panicPct}%` }}
+                />
+              </div>
+              <span className="visor-panic-pct">{hud.panicPct}%</span>
+            </div>
           </div>
         </div>
       ) : null}
 
       {!hideHudDuringJumpscare ? (
         <div className="visor-mid-stack">
+          {!paused && !endScreenActive && hud.visorAlert ? (
+            <div className="visor-panic-alert" role="alert">
+              {hud.visorAlert}
+            </div>
+          ) : null}
+
           {!paused && !endScreenActive && hud.powerNotice ? (
             <div className="visor-power-notice" role="status">
               {hud.powerNotice}
@@ -319,7 +388,11 @@ export function HudOverlay({ paused = false, onRestartRun, onQuitToTitle }) {
           <span>Hold Space: Hold Breath</span>
           <span>Hold E: Breaker</span>
           <span>P Pause</span>
-          <span>M Gasp · B Blink · T Talk · F Flinch</span>
+          <span>
+            {hud.mode === 'live'
+              ? 'M Gasp · B Blink · T Talk · F Flinch'
+              : 'M Gasp · B Blink · T Talk · F Flinch · G Panic'}
+          </span>
         </div>
       ) : null}
     </div>

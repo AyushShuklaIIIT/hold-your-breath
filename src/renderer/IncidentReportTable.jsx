@@ -21,6 +21,10 @@ export function IncidentReportTable({
     typeof runStats.peakBpm === 'number' && runStats.peakBpm > 0
       ? `${runStats.peakBpm} BPM`
       : 'UNAVAILABLE';
+  const restingText =
+    typeof runStats.restingBpm === 'number' && runStats.restingBpm > 0
+      ? `${runStats.restingBpm} BPM`
+      : 'UNAVAILABLE';
 
   const rows = [
     { label: timeLabel, value: formatDuration(runStats.durationSec) },
@@ -29,6 +33,9 @@ export function IncidentReportTable({
       value: `${runStats.breakersRestored} / ${runStats.breakersTotal}`,
     },
     { label: 'PEAK HEART RATE', value: peakText },
+    { label: 'RESTING BASELINE', value: restingText },
+    { label: 'PANIC SPIKES', value: String(runStats.panicSpikes || 0) },
+    { label: 'VOCAL ALERTS', value: String(runStats.vocalAlerts || 0) },
     { label: 'BLINKS LOGGED', value: String(runStats.totalBlinks) },
     {
       label: 'LONGEST BREATH HOLD',

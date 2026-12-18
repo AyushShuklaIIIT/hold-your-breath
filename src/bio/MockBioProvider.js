@@ -3,6 +3,8 @@ import { bioState, resetBioState } from './bioState.js';
 const RESTING_BREATH_MOTION = 0.4;
 const HOLDING_BREATH_MOTION = 0.02;
 const GASP_BREATH_MOTION = 1.0;
+const MOCK_BASE_BPM = 75;
+const MOCK_PANIC_BPM = 118;
 const GASP_HOLD_THRESHOLD_MS = 3000;
 const GASP_DURATION_MS = 600;
 const BLINK_DURATION_MS = 250;
@@ -21,7 +23,7 @@ function isEditableTarget(target) {
 
 /**
  * Keyboard-driven mock BioInputProvider for 0-credit development and testing.
- * Controls: Space (hold breath; >3s release = gasp), M (gasp), B (blink), T (talk), F (flinch).
+ * Controls: Space (hold breath; >3s release = gasp), M (gasp), B (blink), T (talk), F (flinch), G (panic spike).
  */
 export class MockBioProvider {
   #running = false;
@@ -71,6 +73,8 @@ export class MockBioProvider {
     bioState.blinkCount = 0;
     bioState.isTalking = false;
     bioState.excessiveMotion = false;
+    bioState.mockPanicSpike = false;
+    bioState.pulseBpm = MOCK_BASE_BPM;
     bioState.breathMotion = RESTING_BREATH_MOTION;
   }
 
@@ -146,6 +150,14 @@ export class MockBioProvider {
         break;
       case 'KeyF':
         this.#triggerFlinch();
+        break;
+      case 'KeyG':
+        if (bioState.mode !== 'live') {
+          bioState.mockPanicSpike = !bioState.mockPanicSpike;
+          bioState.pulseBpm = bioState.mockPanicSpike
+            ? MOCK_PANIC_BPM
+            : MOCK_BASE_BPM;
+        }
         break;
       default:
         break;

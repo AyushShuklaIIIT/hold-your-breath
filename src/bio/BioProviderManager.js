@@ -1,4 +1,8 @@
-import { bioState, resetTransientBioState } from './bioState.js';
+import {
+  bioState,
+  resetBioBaseline,
+  resetTransientBioState,
+} from './bioState.js';
 import { MockBioProvider } from './MockBioProvider.js';
 import { SmartSpectraBioProvider } from './SmartSpectraBioProvider.js';
 
@@ -75,6 +79,8 @@ export class BioProviderManager {
         this.#liveProvider.destroy();
       }
       this.#mode = normalized;
+      this.#liveProvider.resetBaselineAccumulator();
+      resetBioBaseline();
       resetTransientBioState();
       bioState.cameraStream = null;
       bioState.mode = normalized;
@@ -127,9 +133,11 @@ export class BioProviderManager {
       }
 
       this.#mode = 'mock';
+      this.#liveProvider.resetBaselineAccumulator();
       bioState.cameraStream = null;
       bioState.mode = 'mock';
       bioState.ready = true;
+      resetBioBaseline();
       resetTransientBioState();
 
       if (this.#desiredRunning) {
@@ -162,7 +170,9 @@ export class BioProviderManager {
         }
       }
       this.#liveProvider.destroy();
+      this.#liveProvider.resetBaselineAccumulator();
       bioState.cameraStream = null;
+      resetBioBaseline();
       resetTransientBioState();
     });
   }

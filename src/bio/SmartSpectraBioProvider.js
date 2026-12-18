@@ -29,6 +29,24 @@ const GASP_HOLD_MS = 600;
 const BLINK_PULSE_MS = 180;
 const FLINCH_PULSE_MS = 400;
 const CALIBRATION_FACE_SETTLE_MS = 2000;
+const RESTING_BPM_BUFFER_SIZE = 8;
+const RESTING_BPM_MIN_SAMPLES = 6;
+const PULSE_MIN_VALID_BPM = 40;
+const PULSE_MAX_VALID_BPM = 185;
+const PULSE_MIN_CONFIDENCE = 40;
+const EXPRESSION_FEAR_TYPE = 4;
+const EXPRESSION_SURPRISE_TYPE = 8;
+const EXPRESSION_LABELS = [
+  'UNSPECIFIED',
+  'ANGRY',
+  'CONTEMPT',
+  'DISGUST',
+  'FEAR',
+  'HAPPY',
+  'NEUTRAL',
+  'SAD',
+  'SURPRISE',
+];
 
 function sanitizeCopy(text) {
   if (typeof text !== 'string') return '';
@@ -67,6 +85,11 @@ export class SmartSpectraBioProvider {
   #firstValidFaceAt = 0;
   #ownedStream = null;
   #selectedDeviceId = null;
+
+  #restingSamples = new Float32Array(RESTING_BPM_BUFFER_SIZE);
+  #restingScratch = new Float32Array(RESTING_BPM_BUFFER_SIZE);
+  #restingSampleCount = 0;
+  #restingSampleIndex = 0;
 
   constructor({ onFallback } = {}) {
     this.#onFallback = typeof onFallback === 'function' ? onFallback : null;
@@ -126,6 +149,7 @@ export class SmartSpectraBioProvider {
             MetricType.CHEST_BREATHING,
             MetricType.BLINKING,
             MetricType.TALKING,
+            MetricType.EXPRESSIONS,
             MetricType.PULSE_RATE,
           ],
         });
@@ -523,16 +547,93 @@ export class SmartSpectraBioProvider {
         talkingList.some((item) => item?.detected === true),
       );
     }
+
+    const expr = m.face?.expression?.at(-1);
+    if (expr) {
+      bioState.expressionStable = Boolean(expr.stable);
+      let fear = 0;
+      let surprise = 0;
+      let topType = 0;
+      let topConf = -1;
+      const scores = expr.scores;
+      if (scores && scores.length > 0) {
+        for (let i = 0; i < scores.length; i += 1) {
+          const item = scores[i];
+          const t = item?.type ?? 0;
+          const conf =
+            typeof item?.confidence === 'number' &&
+            Number.isFinite(item.confidence)
+              ? item.confidence
+              : 0;
+          if (t === EXPRESSION_FEAR_TYPE) {
+            fear = conf;
+          } else if (t === EXPRESSION_SURPRISE_TYPE) {
+            surprise = conf;
+          }
+          if (t > 0 && conf > topConf) {
+            topConf = conf;
+            topType = t;
+          }
+        }
+      }
+      bioState.fearScore = fear;
+      bioState.surpriseScore = surprise;
+      bioState.dominantExpression = EXPRESSION_LABELS[topType] || 'NEUTRAL';
+    }
   }
 
   #processPulse(m) {
-    const latestPulse = m.cardio?.pulseRate?.at(-1)?.value;
+    const sample = m.cardio?.pulseRate?.at(-1);
+    if (!sample) return;
+
+    const value = sample.value;
+    const stable = Boolean(sample.stable);
+    const confidence =
+      typeof sample.confidence === 'number' &&
+      Number.isFinite(sample.confidence)
+        ? sample.confidence
+        : 0;
+
+    bioState.pulseStable = stable;
+    bioState.pulseConfidence = Math.round(confidence);
+
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+      return;
+    }
+
+    bioState.pulseBpm = Math.round(value);
+
+    const validForPanic =
+      value >= PULSE_MIN_VALID_BPM &&
+      value <= PULSE_MAX_VALID_BPM &&
+      (stable || confidence >= PULSE_MIN_CONFIDENCE);
+
     if (
-      typeof latestPulse === 'number' &&
-      Number.isFinite(latestPulse) &&
-      latestPulse > 0
+      validForPanic &&
+      bioState.restingBpm === null &&
+      !bioState.isHoldingBreath &&
+      bioState.fearScore < 30 &&
+      bioState.surpriseScore < 35
     ) {
-      bioState.pulseBpm = Math.round(latestPulse);
+      this.#restingSamples[this.#restingSampleIndex] = value;
+      this.#restingSampleIndex =
+        (this.#restingSampleIndex + 1) % RESTING_BPM_BUFFER_SIZE;
+      if (this.#restingSampleCount < RESTING_BPM_BUFFER_SIZE) {
+        this.#restingSampleCount += 1;
+      }
+
+      if (this.#restingSampleCount >= RESTING_BPM_MIN_SAMPLES) {
+        const count = this.#restingSampleCount;
+        for (let i = 0; i < count; i += 1) {
+          this.#restingScratch[i] = this.#restingSamples[i];
+        }
+        const sorted = this.#restingScratch.subarray(0, count);
+        sorted.sort();
+        const mid = count >> 1;
+        const median =
+          count % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) * 0.5;
+        bioState.restingBpm = Math.round(median);
+      }
     }
   }
 
@@ -586,6 +687,19 @@ export class SmartSpectraBioProvider {
     this.#prevPacketBlink = false;
     this.#noFaceActive = true;
     this.#firstValidFaceAt = 0;
+    if (bioState.restingBpm === null) {
+      this.#restingSamples.fill(0);
+      this.#restingScratch.fill(0);
+      this.#restingSampleCount = 0;
+      this.#restingSampleIndex = 0;
+    }
+  }
+
+  resetBaselineAccumulator() {
+    this.#restingSamples.fill(0);
+    this.#restingScratch.fill(0);
+    this.#restingSampleCount = 0;
+    this.#restingSampleIndex = 0;
   }
 
   #triggerFallback(reason) {

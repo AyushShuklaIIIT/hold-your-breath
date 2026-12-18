@@ -1,3 +1,4 @@
+import { BiometricTimelineChart } from './BiometricTimelineChart.jsx';
 import { IncidentReportTable } from './IncidentReportTable.jsx';
 
 /**
@@ -9,11 +10,14 @@ export function CaughtOverlay({ runStats, onRetry, onQuitToTitle }) {
       <div className="caught-title">SIGNAL LOST</div>
       <div className="caught-sub">IT FOUND YOU IN THE DARK</div>
 
-      <IncidentReportTable
-        runStats={runStats}
-        timeLabel="TIME SURVIVED"
-        accentTone="crimson"
-      />
+      <div className="debrief-grid">
+        <IncidentReportTable
+          runStats={runStats}
+          timeLabel="TIME SURVIVED"
+          accentTone="crimson"
+        />
+        <BiometricTimelineChart runStats={runStats} accentTone="crimson" />
+      </div>
 
       <div className="debrief-actions">
         <button type="button" className="debrief-btn" onClick={onRetry}>

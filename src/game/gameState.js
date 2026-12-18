@@ -25,13 +25,24 @@ export const gameState = {
   compassLabel: 'BREAKER',
   compassDist: 0,
   powerNotice: '',
+  panicLevel: 0,
+  restingBpm: null,
+  visorAlert: '',
+  dominantExpression: 'NEUTRAL',
   runStats: {
     durationSec: 0,
     breakersRestored: 0,
     breakersTotal: 3,
     peakBpm: null,
+    restingBpm: null,
     totalBlinks: 0,
     longestHoldSec: 0,
+    panicSpikes: 0,
+    vocalAlerts: 0,
+    bpmSampleCount: 0,
+    bioEventCount: 0,
+    bpmSamples: [],
+    bioEvents: [],
   },
 };
 
@@ -59,10 +70,21 @@ export function resetGameState() {
   gameState.compassLabel = 'BREAKER';
   gameState.compassDist = 0;
   gameState.powerNotice = '';
+  gameState.panicLevel = 0;
+  gameState.restingBpm = null;
+  gameState.visorAlert = '';
+  gameState.dominantExpression = 'NEUTRAL';
   gameState.runStats.durationSec = 0;
   gameState.runStats.breakersRestored = 0;
   gameState.runStats.breakersTotal = 3;
   gameState.runStats.peakBpm = null;
+  gameState.runStats.restingBpm = null;
   gameState.runStats.totalBlinks = 0;
   gameState.runStats.longestHoldSec = 0;
+  gameState.runStats.panicSpikes = 0;
+  gameState.runStats.vocalAlerts = 0;
+  gameState.runStats.bpmSampleCount = 0;
+  gameState.runStats.bioEventCount = 0;
+  gameState.runStats.bpmSamples.length = 0;
+  gameState.runStats.bioEvents.length = 0;
 }

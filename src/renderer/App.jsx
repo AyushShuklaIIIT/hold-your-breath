@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { bioProviderManager } from '../bio/BioProviderManager.js';
-import { resetTransientBioState } from '../bio/bioState.js';
+import { resetBioBaseline, resetTransientBioState } from '../bio/bioState.js';
 import { titleAudio } from '../game/audio/TitleAudio.js';
 import { gameState, resetGameState } from '../game/gameState.js';
 import { CalibrationScreen } from './CalibrationScreen.jsx';
@@ -123,11 +123,13 @@ export function App() {
   const handleEnterFromTitle = useCallback(() => {
     setIsRunEnded(false);
     resetGameState();
+    resetBioBaseline();
     resetTransientBioState();
     setScreen(bioMode === 'live' ? 'CALIBRATING' : 'PLAYING');
   }, [bioMode]);
 
   const handlePreviewCalibration = useCallback(() => {
+    resetBioBaseline();
     setScreen('CALIBRATING');
   }, []);
 
@@ -143,6 +145,7 @@ export function App() {
   }, []);
 
   const handleRetryCamera = useCallback(() => {
+    resetBioBaseline();
     setBioMode('live');
   }, []);
 
@@ -171,6 +174,7 @@ export function App() {
     }
     setIsRunEnded(false);
     resetGameState();
+    resetBioBaseline();
     resetTransientBioState();
     setScreen('TITLE');
   }, []);

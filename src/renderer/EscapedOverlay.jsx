@@ -1,3 +1,4 @@
+import { BiometricTimelineChart } from './BiometricTimelineChart.jsx';
 import { IncidentReportTable } from './IncidentReportTable.jsx';
 
 /**
@@ -9,11 +10,14 @@ export function EscapedOverlay({ runStats, onRetry, onQuitToTitle }) {
       <div className="escaped-title">ESCAPED</div>
       <div className="escaped-sub">POWER RESTORED. AIRLOCK SEALED.</div>
 
-      <IncidentReportTable
-        runStats={runStats}
-        timeLabel="ESCAPE TIME"
-        accentTone="emerald"
-      />
+      <div className="debrief-grid">
+        <IncidentReportTable
+          runStats={runStats}
+          timeLabel="ESCAPE TIME"
+          accentTone="emerald"
+        />
+        <BiometricTimelineChart runStats={runStats} accentTone="emerald" />
+      </div>
 
       <div className="debrief-actions">
         <button
