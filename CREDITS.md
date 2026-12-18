@@ -20,6 +20,9 @@ All third-party textures and audio used in **Hold Your Breath** are CC0 (Public 
 - `broken_glass_walk.mp3` - Walking on Broken Glass by Akc1231 -- [https://freesound.org/s/340803/] -- License: Attribution 3.0
 - `water_step_puddle.mp3` - walk-mud01.wav by JanKoehl -- [https://freesound.org/s/85604/] -- License: Attribution 4.0
 - `warning_siren_loopable.mp3` - C-RAM - Warning sound (Loops).mp3 by gurkenjaeger13 -- [https://freesound.org/s/621814/] -- License: Creative Commons 0
+- `metal_locker.mp3` - metal_locker.wav by Peacewaves -- [https://freesound.org/s/317334/] -- License: Attribution 4.0
+- `electric_sparks.mp3` - Electric Sparks.wav by kev_durr -- [https://freesound.org/s/396470/] -- License: Creative Commons 0
+- `airlock_door.mp3` - Pneumatic Airlock Door Short 019 by Debsound -- [https://freesound.org/s/725109/] -- License: Attribution NonCommercial 4.0
 
 ## Technology & SDKs
 - **Presage SmartSpectra SDK** - Real-time contactless biometric sensing (breathing, blinking, pulse, talking)
