@@ -5,7 +5,7 @@ All third-party textures and audio used in **Hold Your Breath** are CC0 (Public 
 ## Textures (`public/assets/textures/`)
 - `concrete_dirty.png` - "Concrete026_1K-PNG_Color.png" by ambientCG.com ([https://ambientcg.com/a/Concrete026]) - License: CC0 1.0
 - `corridor_floor.png` - "Tiles083_1K-PNG_Color.png" by ambientCG.com ([https://ambientcg.com/a/Tiles086]) - License: CC0 1.0
-- `dirty_floor.png` - "Rock063_1K-PNG_Color.png by ambientCG.com ([https://ambientcg.com/a/Rock063]) - License: CC0 1.0
+- `dirty_floor.png` - "Rock063_1K-PNG_Color.png" by ambientCG.com ([https://ambientcg.com/a/Rock063]) - License: CC0 1.0
 - `grunge_tile.png` - "Gravel029_1K-PNG_Color.png" by ambientCG.com ([https://ambientcg.com/a/Gravel029]) - License: CC0 1.0
 - `rust_metal.png` - "Metal041C_1K-PNG_Color" by ambientCG.com ([https://ambientcg.com/a/Metal041C]) - License: CC0 1.0
 
@@ -22,7 +22,7 @@ All third-party textures and audio used in **Hold Your Breath** are CC0 (Public 
 - `warning_siren_loopable.mp3` - C-RAM - Warning sound (Loops).mp3 by gurkenjaeger13 -- [https://freesound.org/s/621814/] -- License: Creative Commons 0
 - `metal_locker.mp3` - metal_locker.wav by Peacewaves -- [https://freesound.org/s/317334/] -- License: Attribution 4.0
 - `electric_sparks.mp3` - Electric Sparks.wav by kev_durr -- [https://freesound.org/s/396470/] -- License: Creative Commons 0
-- `airlock_door.mp3` - Pneumatic Airlock Door Short 019 by Debsound -- [https://freesound.org/s/725109/] -- License: Attribution NonCommercial 4.0
+- `airlock_door.mp3` - Pneumatic Airlock Door Short 019 by Debsound -- [https://freesound.org/s/725109/] -- License: Attribution NonCommercial 4.0 (note: non-commercial use only)
 - `water_drip_echo.mp3` - Dripping water plus reverb 48k 16 by bric-out -- [https://freesound.org/s/687251/] -- License: Creative Commons 0
 - `metal_bang.mp3` - semi-distant muffled metal banging clatter.wav by vestibule-door -- [https://freesound.org/s/669702/] -- License: Creative Commons 0
 - `radio_static.mp3` - Washy Radio Interference - Industrial SFX by 9voltplasma -- [https://freesound.org/s/724710/] -- License: Creative Commons 0

@@ -102,15 +102,22 @@ export class SmartSpectraBioProvider {
   async start() {
     if (this.#running || this.#starting) return this.#running;
 
-    const apiKey = (import.meta.env.VITE_SMARTSPECTRA_API_KEY || '').trim();
-    if (!apiKey) {
-      console.warn(
-        '[SmartSpectraBioProvider] Missing VITE_SMARTSPECTRA_API_KEY in .env',
-      );
-      const reason =
-        'Biometric API key not configured. Switched to Keyboard input.';
-      bioState.warningHint = reason;
-      this.#triggerFallback(reason);
+    let keyConfigured = false;
+    try {
+      keyConfigured = Boolean(await window.bioKeyApi?.hasApiKey?.());
+    } catch {
+      keyConfigured = false;
+    }
+    if (!keyConfigured) {
+      this.#stoppedManually = false;
+      this.#running = false;
+      this.#resetSignalState();
+      bioState.mode = 'live';
+      bioState.ready = false;
+      bioState.pulseBpm = 0;
+      bioState.cameraStream = null;
+      bioState.warningHint =
+        'SmartSpectra API key required. Save a key below or switch to Keyboard mode.';
       return false;
     }
 
@@ -142,7 +149,7 @@ export class SmartSpectraBioProvider {
 
       if (!this.#sdk) {
         this.#sdk = new SmartSpectraSDK({
-          apiKey,
+          apiKey: 'BYOK_MAIN_MANAGED',
           enableTelemetry: false,
           logLevel: SmartSpectraLogLevel?.kError ?? 3,
           requestedMetrics: [

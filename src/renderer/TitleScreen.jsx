@@ -151,25 +151,22 @@ export function TitleScreen({
                 <dd>Look and aim flashlight beam</dd>
               </div>
               <div className="controls-row">
-                <dt>HOLD E</dt>
+                <dt>E</dt>
                 <dd>
-                  Restore 3 Circuit Breakers, then reach the North Airlock
+                  Hold on 3 Circuit Breakers and Override Terminal. Press to
+                  enter or exit hiding lockers.
                 </dd>
               </div>
               <div className="controls-row">
                 <dt>HOLD SPACE</dt>
                 <dd>
-                  Hold breath to stay silent. Break line of sight or duck into
-                  alcoves. Avoid rapid toggle spamming.
+                  Hold breath to stay silent. Break line of sight, duck into
+                  alcoves, or hide in lockers.
                 </dd>
               </div>
               <div className="controls-row">
-                <dt>M / B / T / F</dt>
-                <dd>Simulated Gasp / Blink / Voice / Flinch triggers</dd>
-              </div>
-              <div className="controls-row">
-                <dt>P / ESC</dt>
-                <dd>Pause simulation (once pointer lock is released)</dd>
+                <dt>P / ESC / F11</dt>
+                <dd>Pause simulation or toggle fullscreen display</dd>
               </div>
             </dl>
           </div>

@@ -135,6 +135,7 @@ export class MockBioProvider {
     }
 
     if (event.repeat) return;
+    if (!import.meta.env.DEV) return;
 
     switch (event.code) {
       case 'KeyM':
@@ -178,7 +179,7 @@ export class MockBioProvider {
       return;
     }
 
-    if (event.code === 'KeyT') {
+    if (import.meta.env.DEV && event.code === 'KeyT') {
       bioState.isTalking = false;
     }
   };

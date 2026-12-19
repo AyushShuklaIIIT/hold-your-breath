@@ -1375,6 +1375,116 @@ body,
   margin-top: 18px;
 }
 
+/* BYOK Retro-Terminal API Key Panel */
+.calib-byok-panel {
+  margin-top: 14px;
+  padding: 12px 14px;
+  background: rgba(14, 7, 7, 0.92);
+  border: 1px solid rgba(184, 58, 50, 0.58);
+}
+
+.calib-byok-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: #fca5a5;
+}
+
+.calib-byok-copy {
+  margin: 6px 0 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: rgba(214, 208, 196, 0.8);
+}
+
+.calib-byok-row {
+  display: flex;
+  gap: 8px;
+}
+
+.calib-byok-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  background: rgba(5, 5, 7, 0.95);
+  border: 1px solid rgba(168, 162, 152, 0.35);
+  color: #e6e0d4;
+  font-family: inherit;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
+.calib-byok-input:focus {
+  outline: none;
+  border-color: rgba(184, 58, 50, 0.9);
+}
+
+.calib-byok-save-btn {
+  padding: 7px 14px;
+  background: rgba(127, 29, 29, 0.88);
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  color: #fef2f2;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  cursor: pointer;
+}
+
+.calib-byok-save-btn:hover:not(:disabled) {
+  background: rgba(153, 27, 27, 0.95);
+}
+
+.calib-byok-save-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.calib-byok-error {
+  margin-top: 8px;
+  font-size: 11px;
+  color: #fca5a5;
+}
+
+.calib-byok-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 10px;
+}
+
+.calib-byok-link-btn,
+.calib-byok-fallback-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+}
+
+.calib-byok-link-btn {
+  color: rgba(214, 208, 196, 0.72);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.calib-byok-link-btn:hover {
+  color: #e6e0d4;
+}
+
+.calib-byok-fallback-btn {
+  color: #fca5a5;
+  font-weight: 700;
+}
+
+.calib-byok-fallback-btn:hover {
+  color: #fef2f2;
+}
+
 /* Stark Unboxed Pause Overlay */
 .pause-overlay {
   position: absolute;

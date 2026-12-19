@@ -18,6 +18,15 @@ export function CalibrationScreen({
   const [cameras, setCameras] = useState([]);
   const [selectedCameraIndex, setSelectedCameraIndex] = useState(0);
   const [warmupPct, setWarmupPct] = useState(isLive ? 12 : 35);
+  const [keyStatus, setKeyStatus] = useState({
+    checked: false,
+    configured: false,
+    source: 'none',
+    encryptionAvailable: true,
+  });
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [keyError, setKeyError] = useState('');
+  const [savingKey, setSavingKey] = useState(false);
   const [liveTelemetry, setLiveTelemetry] = useState(() => ({
     holding: Boolean(bioState.isHoldingBreath),
     blinking: Boolean(bioState.isBlinking),
@@ -34,6 +43,34 @@ export function CalibrationScreen({
   const pendingHintRef = useRef({ text: '', since: 0 });
   const streamSeenAtRef = useRef(0);
   const videoRef = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+    const loadStatus = async () => {
+      try {
+        const status = await window.bioKeyApi?.getApiKeyStatus?.();
+        if (!active || !status) return;
+        setKeyStatus({
+          checked: true,
+          configured: Boolean(status.configured),
+          source: status.source || 'none',
+          encryptionAvailable: status.encryptionAvailable !== false,
+        });
+      } catch {
+        if (!active) return;
+        setKeyStatus({
+          checked: true,
+          configured: false,
+          source: 'none',
+          encryptionAvailable: false,
+        });
+      }
+    };
+    void loadStatus();
+    return () => {
+      active = false;
+    };
+  }, [isLive]);
 
   useEffect(() => {
     const startTime = performance.now();
@@ -105,8 +142,8 @@ export function CalibrationScreen({
       const rawHint =
         bioState.warningHint ||
         (isLive
-          ? 'Center face and upper chest inside the guide.'
-          : 'Visor illumination active. Press Space, B, M, T, or F in-game, or enter facility.');
+          ? 'Center face and upper chest. Bright frontal light keeps tracking at 30 FPS.'
+          : 'Visor illumination active. Hold Space to hold breath, or enter facility.');
 
       if (rawHint !== pendingHintRef.current.text) {
         pendingHintRef.current = { text: rawHint, since: now };
@@ -123,7 +160,58 @@ export function CalibrationScreen({
     };
   }, [isLive]);
 
-  const canEnter = !isLive || (hasStream && ready);
+  const showKeyPrompt = isLive && keyStatus.checked && !keyStatus.configured;
+  const canEnter = !isLive || (keyStatus.configured && hasStream && ready);
+
+  const handleSaveApiKey = async (event) => {
+    event?.preventDefault();
+    const cleaned = apiKeyInput.trim();
+    if (!cleaned) {
+      setKeyError('Enter a valid SmartSpectra API key.');
+      return;
+    }
+    setSavingKey(true);
+    setKeyError('');
+    try {
+      const res = await window.bioKeyApi?.saveApiKey?.(cleaned);
+      if (!res?.ok) {
+        setKeyError(res?.error || 'Could not save API key.');
+        return;
+      }
+      setApiKeyInput('');
+      setKeyStatus((prev) => ({
+        ...prev,
+        checked: true,
+        configured: true,
+        source: 'saved',
+      }));
+      void bioProviderManager.start();
+    } catch {
+      setKeyError('Could not save API key.');
+    } finally {
+      setSavingKey(false);
+    }
+  };
+
+  const handleClearApiKey = async () => {
+    setKeyError('');
+    try {
+      await bioProviderManager.stop();
+      await window.bioKeyApi?.clearApiKey?.();
+      setKeyStatus((prev) => ({
+        ...prev,
+        checked: true,
+        configured: false,
+        source: 'none',
+      }));
+    } catch {
+      setKeyError('Could not clear saved API key.');
+    }
+  };
+
+  const handleOpenPortal = () => {
+    void window.bioKeyApi?.openPortal?.();
+  };
 
   useEffect(() => {
     let active = true;
@@ -308,6 +396,64 @@ export function CalibrationScreen({
           </div>
         </div>
 
+        {showKeyPrompt ? (
+          <form className="calib-byok-panel" onSubmit={handleSaveApiKey}>
+            <div className="calib-byok-title">
+              SMARTSPECTRA API KEY REQUIRED
+            </div>
+            <p className="calib-byok-copy">
+              Live webcam tracking requires a free Presage SmartSpectra key.
+              Keys are encrypted locally on this device and never bundled in the
+              app.
+            </p>
+            <div className="calib-byok-row">
+              <input
+                type="password"
+                value={apiKeyInput}
+                onChange={(e) => setApiKeyInput(e.target.value)}
+                placeholder="Paste SmartSpectra API key"
+                autoComplete="off"
+                spellCheck={false}
+                className="calib-byok-input"
+                disabled={savingKey || !keyStatus.encryptionAvailable}
+              />
+              <button
+                type="submit"
+                className="calib-byok-save-btn"
+                disabled={savingKey || !keyStatus.encryptionAvailable}
+              >
+                {savingKey ? 'SAVING...' : 'SAVE KEY'}
+              </button>
+            </div>
+            {keyError ? (
+              <div className="calib-byok-error" role="alert">
+                {keyError}
+              </div>
+            ) : !keyStatus.encryptionAvailable ? (
+              <div className="calib-byok-error" role="alert">
+                OS encryption unavailable. Place SMARTSPECTRA_API_KEY in a .env
+                file next to the app executable, or use Keyboard Mode.
+              </div>
+            ) : null}
+            <div className="calib-byok-links">
+              <button
+                type="button"
+                className="calib-byok-link-btn"
+                onClick={handleOpenPortal}
+              >
+                GET FREE KEY: https://physiology.presagetech.com/auth/register
+              </button>
+              <button
+                type="button"
+                className="calib-byok-fallback-btn"
+                onClick={onSwitchToMock}
+              >
+                - PLAY KEYBOARD MODE
+              </button>
+            </div>
+          </form>
+        ) : null}
+
         <div className="calib-actions">
           <button
             type="button"
@@ -321,9 +467,11 @@ export function CalibrationScreen({
             <span>
               {canEnter
                 ? 'ENTER FACILITY'
-                : hasStream
-                  ? 'CALIBRATING SENSOR...'
-                  : 'SENSOR UNAVAILABLE'}
+                : showKeyPrompt
+                  ? 'API KEY REQUIRED'
+                  : hasStream
+                    ? 'CALIBRATING SENSOR...'
+                    : 'SENSOR UNAVAILABLE'}
             </span>
           </button>
 
@@ -350,6 +498,19 @@ export function CalibrationScreen({
                 -
               </span>
               <span>SWITCH CAMERA: {currentCamLabel}</span>
+            </button>
+          ) : null}
+
+          {isLive && keyStatus.configured && keyStatus.source === 'saved' ? (
+            <button
+              type="button"
+              className="horror-menu-item calib-action-btn"
+              onClick={handleClearApiKey}
+            >
+              <span className="calib-action-dash" aria-hidden="true">
+                -
+              </span>
+              <span>CLEAR SAVED KEY</span>
             </button>
           ) : null}
 

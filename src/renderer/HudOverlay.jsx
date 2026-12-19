@@ -433,11 +433,6 @@ export function HudOverlay({ paused = false, onRestartRun, onQuitToTitle }) {
           <span>Hold Space: Hold Breath</span>
           <span>E: Interact / Hide</span>
           <span>P Pause</span>
-          <span>
-            {hud.mode === 'live'
-              ? 'M Gasp · B Blink · T Talk · F Flinch'
-              : 'M Gasp · B Blink · T Talk · F Flinch · G Panic'}
-          </span>
         </div>
       ) : null}
     </div>
