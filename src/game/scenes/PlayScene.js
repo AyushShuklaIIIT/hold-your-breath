@@ -64,7 +64,8 @@ const LOCKER_TRANSITION_SECONDS = 0.35;
 const LOCKER_DOOR_OPEN_ANGLE = 1.38;
 const LOCKER_YAW_CLAMP = 0.42;
 const LOCKER_PITCH_CLAMP = 0.21;
-const LOCKER_INSPECT_WARN_SECONDS = 1.25;
+const LOCKER_INSPECT_WARN_SECONDS = 2.5;
+const LOCKER_BREATH_ALERT = 'IT HEARS YOUR BREATH OUTSIDE - HOLD BREATH';
 const LOCKER_EVENT_COOLDOWN = 8.0;
 const EXIT_REACH_RANGE = 2.0;
 const CAMERA_PUNCH_DURATION = 0.12;
@@ -255,6 +256,8 @@ export class PlayScene extends Phaser.Scene {
     this.playerSpawn = { x: 0, z: 0 };
     this.stalkerSpawn = { x: 0, z: 0 };
     this.tempPos = { x: 0, z: 0 };
+    this.sanitizedTarget = { x: 0, z: 0 };
+    this.stalkerStuckAnchor = { x: 0, z: 0 };
     this.investigateTarget = { x: 0, z: 0 };
     this.lastKnownPlayerPos = { x: 0, z: 0 };
     this.patrolTarget = { x: 0, z: 0 };
@@ -1531,6 +1534,21 @@ export class PlayScene extends Phaser.Scene {
     this.playerVel.z = 0;
     this.playerMovedThisFrame = false;
 
+    if (!this.lockerSawEntry) {
+      const invClean = this.#sanitizeTargetForLocker(
+        this.investigateTarget.x,
+        this.investigateTarget.z,
+      );
+      this.investigateTarget.x = invClean.x;
+      this.investigateTarget.z = invClean.z;
+      const lastClean = this.#sanitizeTargetForLocker(
+        this.lastKnownPlayerPos.x,
+        this.lastKnownPlayerPos.z,
+      );
+      this.lastKnownPlayerPos.x = lastClean.x;
+      this.lastKnownPlayerPos.z = lastClean.z;
+    }
+
     this.horrorAudio.playLockerOpen();
     if (this.lockerEventCooldown <= 0) {
       this.lockerEventCooldown = LOCKER_EVENT_COOLDOWN;
@@ -2632,23 +2650,27 @@ export class PlayScene extends Phaser.Scene {
       return;
     }
 
+    const clean = this.#sanitizeTargetForLocker(targetX, targetZ);
+    const tx = clean.x;
+    const tz = clean.z;
+
     const sameUrgentTarget =
       !isActivation &&
       this.urgentInvestigate &&
       this.stalkerState === 'INVESTIGATE' &&
-      Math.abs(this.investigateTarget.x - targetX) < 0.05 &&
-      Math.abs(this.investigateTarget.z - targetZ) < 0.05 &&
+      Math.abs(this.investigateTarget.x - tx) < 0.05 &&
+      Math.abs(this.investigateTarget.z - tz) < 0.05 &&
       this.pathCursor < this.activePath.length;
 
     this.urgentInvestigate = true;
-    this.investigateTarget.x = targetX;
-    this.investigateTarget.z = targetZ;
+    this.investigateTarget.x = tx;
+    this.investigateTarget.z = tz;
     this.stalkerInvestigateTimer = investigateSec;
     this.stalkerJunctionPauseTimer = 0;
     this.stalkerState = 'INVESTIGATE';
 
     if (!sameUrgentTarget) {
-      this.#computePathTo(targetX, targetZ);
+      this.#computePathTo(tx, tz);
     }
   }
 
@@ -2689,6 +2711,64 @@ export class PlayScene extends Phaser.Scene {
     gameState.compassDist = Math.round(dist);
   }
 
+  #sanitizeTargetForLocker(tx, tz) {
+    let rx = tx;
+    let rz = tz;
+    const locker = this.lockerState !== 'NONE' ? this.activeLocker : null;
+    if (
+      locker &&
+      ((worldToCol(tx) === locker.col && worldToRow(tz) === locker.row) ||
+        this.#distanceXZ(tx, tz, locker.x, locker.z) < 0.95)
+    ) {
+      rx = locker.frontX;
+      rz = locker.frontZ;
+    }
+    this.sanitizedTarget.x = rx;
+    this.sanitizedTarget.z = rz;
+    return this.sanitizedTarget;
+  }
+
+  #recoverFromStuck(px, pz) {
+    this.urgentInvestigate = false;
+    this.lockerInspectWarnTimer = 0;
+    this.stalkerStuckTimer = 0;
+    this.chaseHadLOS = false;
+    this.stalkerJunctionPauseTimer = 0;
+    this.stalkerStuckAnchor.x = this.stalkerPos.x;
+    this.stalkerStuckAnchor.z = this.stalkerPos.z;
+    this.stalkerState = 'PATROL';
+    this.timeSinceCloseEncounter = 0;
+    this.searchPointCount = 0;
+    this.#pickNextRoamGoal(px, pz, false, true);
+  }
+
+  #applyGlobalStuckRecovery(dt, px, pz, attemptingMove) {
+    if (!attemptingMove) {
+      this.stalkerStuckTimer = 0;
+      this.stalkerStuckAnchor.x = this.stalkerPos.x;
+      this.stalkerStuckAnchor.z = this.stalkerPos.z;
+      return;
+    }
+
+    const disp = this.#distanceXZ(
+      this.stalkerPos.x,
+      this.stalkerPos.z,
+      this.stalkerStuckAnchor.x,
+      this.stalkerStuckAnchor.z,
+    );
+    if (disp >= 0.15) {
+      this.stalkerStuckAnchor.x = this.stalkerPos.x;
+      this.stalkerStuckAnchor.z = this.stalkerPos.z;
+      this.stalkerStuckTimer = 0;
+      return;
+    }
+
+    this.stalkerStuckTimer += dt;
+    if (this.stalkerStuckTimer >= 1.5) {
+      this.#recoverFromStuck(px, pz);
+    }
+  }
+
   #updateStalkerAI(dt) {
     const cam = this.world.camera;
     const px = cam.x;
@@ -2697,6 +2777,19 @@ export class PlayScene extends Phaser.Scene {
     const sz = this.stalkerPos.z;
     const dist = this.#distanceXZ(px, pz, sx, sz);
 
+    const moved = this.#stepStalkerBehavior(dt, px, pz, sx, sz, dist);
+    const intentionalPause =
+      this.stalkerJunctionPauseTimer > 0 ||
+      this.stalkerState === 'STALK' ||
+      this.lockerInspectWarnTimer > 0 ||
+      (this.stalkerState === 'SEARCH' &&
+        this.searchPointIndex >= this.searchPointCount);
+
+    this.#applyGlobalStuckRecovery(dt, px, pz, moved || !intentionalPause);
+    return moved;
+  }
+
+  #stepStalkerBehavior(dt, px, pz, sx, sz, dist) {
     const blinkedThisStep = this.stalkerBlinkEvent;
     this.stalkerBlinkEvent = false;
 
@@ -2755,7 +2848,10 @@ export class PlayScene extends Phaser.Scene {
       return this.#updateRoamPatrol(dt, px, pz, dist, speedMult);
     }
 
-    if (dist < 9.0) {
+    if (this.lockerState === 'INSIDE') {
+      // Suppress 16s forward-tether Director while player waits inside a locker.
+      this.timeSinceCloseEncounter = 0;
+    } else if (dist < 9.0) {
       this.timeSinceCloseEncounter = 0;
     } else {
       this.timeSinceCloseEncounter += dt;
@@ -2808,7 +2904,7 @@ export class PlayScene extends Phaser.Scene {
         this.forcedGaspTimer > 0 ||
         bioState.excessiveMotion ||
         this.raggedBreathTimer > 0;
-      const closeLockerRange = 7.0 * panicHearingMult;
+      const closeLockerRange = 5.5;
       if (
         (bioState.isTalking || this.forcedGaspTimer > 0) &&
         dist <= closeLockerRange
@@ -2818,21 +2914,33 @@ export class PlayScene extends Phaser.Scene {
       }
 
       if (lockerNoisy && dist <= 15.0 * panicHearingMult) {
-        this.heardAlertTimer = 1.6;
-        this.stalkerState = 'INVESTIGATE';
-        this.investigateTarget.x = locker.frontX;
-        this.investigateTarget.z = locker.frontZ;
-        this.stalkerInvestigateTimer = 5.0;
-        if (this.repathTimer <= 0 || this.activePath.length === 0) {
-          this.repathTimer = 0.35;
-          this.#computePathTo(locker.frontX, locker.frontZ);
+        const alreadyHeadingToLocker =
+          this.stalkerState === 'INVESTIGATE' &&
+          this.#distanceXZ(
+            this.investigateTarget.x,
+            this.investigateTarget.z,
+            locker.frontX,
+            locker.frontZ,
+          ) < 0.8;
+        if (!alreadyHeadingToLocker) {
+          this.heardAlertTimer = 1.6;
+          this.stalkerState = 'INVESTIGATE';
+          this.investigateTarget.x = locker.frontX;
+          this.investigateTarget.z = locker.frontZ;
+          this.stalkerInvestigateTimer = 5.0;
+          if (this.repathTimer <= 0 || this.activePath.length === 0) {
+            this.repathTimer = 0.35;
+            this.#computePathTo(locker.frontX, locker.frontZ);
+          }
         }
       }
 
-      if (!silentBreath && dist <= closeLockerRange) {
+      const lockerBreathSafe =
+        silentBreath && !bioState.isTalking && this.oxygen > 0;
+      if (!lockerBreathSafe && dist <= closeLockerRange) {
         this.lockerInspectWarnTimer += dt;
         this.stalkerTargetYaw = Math.atan2(-(locker.x - sx), -(locker.z - sz));
-        this.#setVisorAlert('IT HEARS YOUR BREATH OUTSIDE - HOLD BREATH');
+        this.#setVisorAlert(LOCKER_BREATH_ALERT);
         if (this.lockerInspectWarnTimer >= LOCKER_INSPECT_WARN_SECONDS) {
           this.lockerInspectWarnTimer = 0;
           this.#triggerJumpscare(locker);
@@ -2855,18 +2963,37 @@ export class PlayScene extends Phaser.Scene {
         return false;
       }
 
-      this.lockerInspectWarnTimer = Math.max(
-        0,
-        this.lockerInspectWarnTimer - dt * 2.0,
-      );
-      if (this.stalkerState === 'CHASE' || this.stalkerState === 'STALK') {
-        this.stalkerState = 'SEARCH';
-        this.stalkerSearchTimer = 3.2;
-        this.chaseHadLOS = false;
-        this.#populateSearchSweep(
-          this.investigateTarget.x,
-          this.investigateTarget.z,
+      const wasLockerWarned = this.lockerInspectWarnTimer > 0;
+      if (lockerBreathSafe) {
+        this.lockerInspectWarnTimer = 0;
+        if (gameState.visorAlert === LOCKER_BREATH_ALERT) {
+          this.visorAlertTimer = 0;
+          gameState.visorAlert = '';
+        }
+      } else {
+        this.lockerInspectWarnTimer = Math.max(
+          0,
+          this.lockerInspectWarnTimer - dt * 2.0,
         );
+      }
+
+      if (
+        (wasLockerWarned && lockerBreathSafe) ||
+        this.stalkerState === 'CHASE' ||
+        this.stalkerState === 'STALK'
+      ) {
+        this.stalkerState = 'SEARCH';
+        this.stalkerSearchTimer = 2.4;
+        this.urgentInvestigate = false;
+        this.chaseHadLOS = false;
+        this.#populateSearchSweep(locker.frontX, locker.frontZ);
+      } else if (
+        this.stalkerState === 'INVESTIGATE' &&
+        (lockerBreathSafe || dist > closeLockerRange) &&
+        this.stalkerInvestigateTimer > 4.5 &&
+        !this.urgentInvestigate
+      ) {
+        this.stalkerInvestigateTimer = 4.5;
       }
     } else {
       this.lockerInspectWarnTimer = 0;
@@ -3102,21 +3229,9 @@ export class PlayScene extends Phaser.Scene {
         dt,
         dist,
       );
-      const stepMoved = this.#distanceXZ(
-        sx,
-        sz,
-        this.stalkerPos.x,
-        this.stalkerPos.z,
-      );
-      if (stepMoved < 0.08 * dt) {
-        this.stalkerStuckTimer += dt;
-      } else {
-        this.stalkerStuckTimer = 0;
-      }
       return moved;
     }
 
-    this.stalkerStuckTimer = 0;
     this.chaseHadLOS = false;
 
     if (this.stalkerState === 'INVESTIGATE') {
@@ -3158,6 +3273,14 @@ export class PlayScene extends Phaser.Scene {
 
     if (this.stalkerState === 'SEARCH') {
       this.stalkerSearchTimer -= dt;
+      if (
+        inLockerNow &&
+        !this.lockerSawEntry &&
+        ((silentBreath && !bioState.isTalking && this.oxygen > 0) || dist > 5.5)
+      ) {
+        this.stalkerSearchTimer = Math.min(this.stalkerSearchTimer, 3.5);
+      }
+
       if (closeSoundHeard) {
         this.stalkerState = 'CHASE';
         this.urgentInvestigate = false;
@@ -3193,6 +3316,7 @@ export class PlayScene extends Phaser.Scene {
             this.#computePathTo(nextTarget.x, nextTarget.z);
           } else {
             this.activePath.length = 0;
+            this.stalkerSearchTimer = Math.min(this.stalkerSearchTimer, 0.8);
           }
           return false;
         }
@@ -3204,6 +3328,8 @@ export class PlayScene extends Phaser.Scene {
           dist,
         );
       }
+      // Safeguard 2: brief <= 0.8s look-around after sweep points finish, then retreat to PATROL.
+      this.stalkerSearchTimer = Math.min(this.stalkerSearchTimer, 0.8);
       return false;
     }
 
@@ -3229,6 +3355,9 @@ export class PlayScene extends Phaser.Scene {
   }
 
   #populateSearchSweep(centerX, centerZ) {
+    const clean = this.#sanitizeTargetForLocker(centerX, centerZ);
+    const cx = clean.x;
+    const cz = clean.z;
     this.searchPointCount = 0;
     this.searchPointIndex = 0;
     for (
@@ -3236,11 +3365,11 @@ export class PlayScene extends Phaser.Scene {
       i < SEARCH_OFFSETS.length && this.searchPointCount < 2;
       i += 1
     ) {
-      const candX = centerX + SEARCH_OFFSETS[i][0];
-      const candZ = centerZ + SEARCH_OFFSETS[i][1];
+      const candX = cx + SEARCH_OFFSETS[i][0];
+      const candZ = cz + SEARCH_OFFSETS[i][1];
       if (
         !isSolidCell(worldToCol(candX), worldToRow(candZ)) &&
-        hasLineOfSight(centerX, centerZ, candX, candZ)
+        hasLineOfSight(cx, cz, candX, candZ)
       ) {
         resolveCircleGridCollision(candX, candZ, 0.42, this.tempPos);
         const slot = this.searchPoints[this.searchPointCount];
@@ -3264,8 +3393,8 @@ export class PlayScene extends Phaser.Scene {
     ) {
       const fwdX = -Math.sin(this.yaw);
       const fwdZ = -Math.cos(this.yaw);
-      const minRing = preferAway ? 7.0 : 8.0;
-      const maxRing = preferAway ? 18.0 : 15.0;
+      const minRing = preferAway ? 10.0 : 8.0;
+      const maxRing = preferAway ? 24.0 : 15.0;
       let bestIdx = -1;
       let bestScore = -Infinity;
 
@@ -3374,11 +3503,12 @@ export class PlayScene extends Phaser.Scene {
   }
 
   #computePathTo(targetX, targetZ) {
+    const clean = this.#sanitizeTargetForLocker(targetX, targetZ);
     findPath(
       worldToCol(this.stalkerPos.x),
       worldToRow(this.stalkerPos.z),
-      worldToCol(targetX),
-      worldToRow(targetZ),
+      worldToCol(clean.x),
+      worldToRow(clean.z),
       this.activePath,
     );
     this.pathCursor = 0;
@@ -3418,8 +3548,11 @@ export class PlayScene extends Phaser.Scene {
       destX = curr.x;
       destZ = curr.z;
 
-      // Subtle corner-smoothing toward next waypoint when direct LOS is clear.
-      if (this.pathCursor + 1 < this.activePath.length) {
+      // Safeguard 1: bypass corner-smoothing whenever slightly snagged so 0.38 radius clears corners cleanly.
+      if (
+        this.stalkerStuckTimer <= 0.35 &&
+        this.pathCursor + 1 < this.activePath.length
+      ) {
         const next = this.activePath.cells[this.pathCursor + 1];
         if (
           hasLineOfSight(this.stalkerPos.x, this.stalkerPos.z, next.x, next.z)
@@ -3433,7 +3566,12 @@ export class PlayScene extends Phaser.Scene {
     const dx = destX - this.stalkerPos.x;
     const dz = destZ - this.stalkerPos.z;
     const len = Math.sqrt(dx * dx + dz * dz);
-    if (len < 1e-4) return false;
+    if (len < 1e-4) {
+      if (this.pathCursor < this.activePath.length) {
+        this.pathCursor += 1;
+      }
+      return false;
+    }
 
     if (this.stalkerState !== 'STALK') {
       this.stalkerTargetYaw = Math.atan2(-dx, -dz);
@@ -3955,6 +4093,10 @@ export class PlayScene extends Phaser.Scene {
     this.lastKnownPlayerPos.z = spawnZ;
     this.patrolTarget.x = spawnX;
     this.patrolTarget.z = spawnZ;
+    this.stalkerStuckAnchor.x = spawnX;
+    this.stalkerStuckAnchor.z = spawnZ;
+    this.sanitizedTarget.x = spawnX;
+    this.sanitizedTarget.z = spawnZ;
     this.playerVel.x = 0;
     this.playerVel.z = 0;
     this.searchPoints[0].x = 0;
