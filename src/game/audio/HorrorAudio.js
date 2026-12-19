@@ -13,6 +13,9 @@ const AUDIO_FILES = {
   metal_locker: `${AUDIO_BASE}metal_locker.mp3`,
   electric_sparks: `${AUDIO_BASE}electric_sparks.mp3`,
   airlock_door: `${AUDIO_BASE}airlock_door.mp3`,
+  water_drip_echo: `${AUDIO_BASE}water_drip_echo.mp3`,
+  radio_static: `${AUDIO_BASE}radio_static.mp3`,
+  metal_bang: `${AUDIO_BASE}metal_bang.mp3`,
 };
 
 const rawAudioCache = new Map();
@@ -83,6 +86,7 @@ export class HorrorAudio {
   #masterGain = null;
   #compressor = null;
   #visorFilter = null;
+  #stalkerPanner = null;
   #heartbeatGain = null;
   #droneOscA = null;
   #droneOscB = null;
@@ -98,6 +102,7 @@ export class HorrorAudio {
   #decodedBuffers = new Map();
   #decodePending = new Map();
   #activeSources = new Set();
+  #activePanners = new Set();
   #heartbeatTimerMs = 0;
   #footstepTimerMs = 0;
   #scareTimerSec = 0;
@@ -261,6 +266,21 @@ export class HorrorAudio {
       this.#visorFilter.frequency.value = 8500;
       this.#visorFilter.Q.value = 0.9;
       this.#visorFilter.connect(this.#compressor);
+
+      if (typeof this.#ctx.createPanner === 'function') {
+        const panner = this.#ctx.createPanner();
+        panner.panningModel = 'HRTF';
+        panner.distanceModel = 'inverse';
+        panner.refDistance = 2.2;
+        panner.maxDistance = 22.0;
+        panner.rolloffFactor = 1.35;
+        panner.coneInnerAngle = 360;
+        panner.coneOuterAngle = 360;
+        panner.coneOuterGain = 1;
+        this.#setPannerPosition(panner, 0, 1.35, -18);
+        panner.connect(this.#visorFilter);
+        this.#stalkerPanner = panner;
+      }
 
       this.#heartbeatGain = this.#ctx.createGain();
       this.#heartbeatGain.gain.value = this.#paused || this.#ended ? 0 : 1;
@@ -570,13 +590,81 @@ export class HorrorAudio {
     oscSub.stop(now + 0.27);
   }
 
-  playFootstep(proximity, isChase = false) {
+  /**
+   * Syncs the Web Audio AudioListener with Phaser World3D's right-handed camera
+   * (-Z forward, +X right, +Y up at yaw = 0, pitch = 0). Zero allocations.
+   */
+  updateListener(px, py, pz, yaw, pitch) {
     if (this.#destroyed || !this.#ctx || this.#ctx.state !== 'running') return;
+    const listener = this.#ctx.listener;
+    if (!listener) return;
+
+    const cosPitch = Math.cos(pitch);
+    const sinPitch = Math.sin(pitch);
+    const sinYaw = Math.sin(yaw);
+    const cosYaw = Math.cos(yaw);
+
+    const fwdX = -sinYaw * cosPitch;
+    const fwdY = sinPitch;
+    const fwdZ = -cosYaw * cosPitch;
+    // up = right x fwd, where right = (cosYaw, 0, -sinYaw)
+    const upX = sinYaw * sinPitch;
+    const upY = cosPitch;
+    const upZ = cosYaw * sinPitch;
+
+    if (listener.positionX) {
+      const now = this.#ctx.currentTime;
+      listener.positionX.setValueAtTime(px, now);
+      listener.positionY.setValueAtTime(py, now);
+      listener.positionZ.setValueAtTime(pz, now);
+      listener.forwardX.setValueAtTime(fwdX, now);
+      listener.forwardY.setValueAtTime(fwdY, now);
+      listener.forwardZ.setValueAtTime(fwdZ, now);
+      listener.upX.setValueAtTime(upX, now);
+      listener.upY.setValueAtTime(upY, now);
+      listener.upZ.setValueAtTime(upZ, now);
+    } else if (typeof listener.setPosition === 'function') {
+      listener.setPosition(px, py, pz);
+      if (typeof listener.setOrientation === 'function') {
+        listener.setOrientation(fwdX, fwdY, fwdZ, upX, upY, upZ);
+      }
+    }
+  }
+
+  /** Updates the shared HRTF PannerNode position for Stalker cues. Zero allocations. */
+  updateStalkerPosition(sx, sy, sz) {
+    if (this.#destroyed || !this.#ctx || !this.#stalkerPanner) return;
+    this.#setPannerPosition(this.#stalkerPanner, sx, sy, sz);
+  }
+
+  playFootstep(proximity, isChase = false) {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
+    const hasSpatial = Boolean(this.#stalkerPanner);
+    const destNode = this.#stalkerPanner || this.#visorFilter;
+    if (!destNode) return;
+
+    // Safeguard 1: let #stalkerPanner handle inverse distance rolloff (no double attenuation).
     const clamped = Math.max(0.05, Math.min(1, proximity));
     const curved = Math.pow(clamped, 0.8);
     const chaseBoost = isChase ? 1.25 : 1.0;
-    const thudLevel = Math.min(0.46, curved * 0.34 * chaseBoost);
-    const gritLevel = Math.min(0.36, curved * 0.24 * chaseBoost);
+    const thudLevel = hasSpatial
+      ? isChase
+        ? 0.56
+        : 0.42
+      : Math.min(0.46, curved * 0.34 * chaseBoost);
+    const gritLevel = hasSpatial
+      ? isChase
+        ? 0.42
+        : 0.3
+      : Math.min(0.36, curved * 0.24 * chaseBoost);
 
     const now = this.#ctx.currentTime;
 
@@ -599,7 +687,26 @@ export class HorrorAudio {
 
     oscTri.connect(thudGain);
     oscSub.connect(thudGain);
-    thudGain.connect(this.#visorFilter);
+    thudGain.connect(destNode);
+
+    const triEntry = {
+      source: oscTri,
+      nodes: [oscTri, thudGain],
+      kind: 'step',
+    };
+    const subEntry = {
+      source: oscSub,
+      nodes: [oscSub],
+      kind: 'step',
+    };
+    this.#activeSources.add(triEntry);
+    this.#activeSources.add(subEntry);
+    oscTri.onended = () => {
+      this.#releaseActiveEntry(triEntry);
+    };
+    oscSub.onended = () => {
+      this.#releaseActiveEntry(subEntry);
+    };
 
     oscTri.start(now);
     oscSub.start(now);
@@ -624,7 +731,17 @@ export class HorrorAudio {
 
       grit.connect(bp);
       bp.connect(gritGain);
-      gritGain.connect(this.#visorFilter);
+      gritGain.connect(destNode);
+
+      const gritEntry = {
+        source: grit,
+        nodes: [grit, bp, gritGain],
+        kind: 'step',
+      };
+      this.#activeSources.add(gritEntry);
+      grit.onended = () => {
+        this.#releaseActiveEntry(gritEntry);
+      };
 
       grit.start(now);
       grit.stop(now + 0.095);
@@ -743,6 +860,7 @@ export class HorrorAudio {
     if (!buffer) return;
 
     this.#lastBoneCrackTime = now;
+    const hasSpatial = Boolean(this.#stalkerPanner);
     const clampedProx = Math.max(0.15, Math.min(1, proximity));
     const sliceLen = Math.min(randomRange(1.2, 2.0), buffer.duration);
     const maxOffset = Math.max(0, buffer.duration - sliceLen);
@@ -752,10 +870,10 @@ export class HorrorAudio {
       offsetSec: Math.random() * maxOffset,
       sliceDurationSec: sliceLen,
       playbackRate: randomRange(0.88, 1.1),
-      peakGain: 0.14 + clampedProx * 0.18,
+      peakGain: hasSpatial ? 0.34 : 0.14 + clampedProx * 0.18,
       fadeInSec: 0.04,
       fadeOutSec: 0.18,
-      destNode: this.#visorFilter,
+      destNode: this.#stalkerPanner || this.#visorFilter,
       kind: 'scare',
     });
   }
@@ -779,6 +897,7 @@ export class HorrorAudio {
     if (!buffer) return;
 
     this.#lastLurkFleshTime = now;
+    const hasSpatial = Boolean(this.#stalkerPanner);
     const clampedProx = Math.max(0.1, Math.min(1, proximity));
     const sliceLen = Math.min(randomRange(1.5, 2.2), buffer.duration);
     const maxOffset = Math.max(0, buffer.duration - sliceLen);
@@ -788,10 +907,10 @@ export class HorrorAudio {
       offsetSec: Math.random() * maxOffset,
       sliceDurationSec: sliceLen,
       playbackRate: randomRange(0.92, 1.04),
-      peakGain: 0.06 + clampedProx * 0.08,
+      peakGain: hasSpatial ? 0.22 : 0.06 + clampedProx * 0.08,
       fadeInSec: 0.14,
       fadeOutSec: 0.25,
-      destNode: this.#visorFilter,
+      destNode: this.#stalkerPanner || this.#visorFilter,
       kind: 'scare',
     });
   }
@@ -929,6 +1048,220 @@ export class HorrorAudio {
     }
   }
 
+  /** Distant 3D spatial metal bang (1.4-2.6s slice, low-pass tamed for earbuds). */
+  playSpatialMetalBang(x, y, z, intensity = 1.0) {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const buffer = this.#decodedBuffers.get('metal_bang');
+    const clamped = Math.max(0.2, Math.min(1.2, intensity));
+    if (buffer && buffer.duration > 0.3) {
+      this.#playSpatialBuffer({
+        buffer,
+        x,
+        y,
+        z,
+        sliceMin: 1.4,
+        sliceMax: 2.6,
+        playbackRateMin: 0.9,
+        playbackRateMax: 1.06,
+        peakGain: 0.34 * clamped,
+        fadeInSec: 0.03,
+        fadeOutSec: 0.45,
+        filterType: 'lowpass',
+        filterFreq: 2600,
+        filterQ: 0.8,
+        refDistance: 3.0,
+        maxDistance: 24.0,
+        rolloffFactor: 1.15,
+        kind: 'spatial',
+      });
+      return;
+    }
+
+    this.#playSpatialMetalFallback(x, y, z, clamped);
+  }
+
+  /** Subtle 3D spatial ceiling water drip (1.2-2.2s slice). */
+  playSpatialWaterDrip(x, y, z) {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const buffer = this.#decodedBuffers.get('water_drip_echo');
+    if (buffer && buffer.duration > 0.3) {
+      this.#playSpatialBuffer({
+        buffer,
+        x,
+        y,
+        z,
+        sliceMin: 1.2,
+        sliceMax: 2.2,
+        playbackRateMin: 0.94,
+        playbackRateMax: 1.1,
+        peakGain: 0.19,
+        fadeInSec: 0.06,
+        fadeOutSec: 0.35,
+        filterType: 'lowpass',
+        filterFreq: 3800,
+        filterQ: 0.7,
+        refDistance: 2.2,
+        maxDistance: 16.0,
+        rolloffFactor: 1.3,
+        kind: 'spatial',
+      });
+      return;
+    }
+
+    this.#playSpatialDripFallback(x, y, z);
+  }
+
+  /** Distorted 3D PS1 radio static burst (1.5-3.0s slice, bandpass + high-cut). */
+  playSpatialRadioStatic(x, y, z, duration = 2.0) {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const buffer = this.#decodedBuffers.get('radio_static');
+    const clampedDur = Math.max(1.5, Math.min(3.0, duration));
+    if (buffer && buffer.duration > 0.3) {
+      this.#playSpatialBuffer({
+        buffer,
+        x,
+        y,
+        z,
+        sliceMin: clampedDur,
+        sliceMax: clampedDur,
+        playbackRateMin: 0.92,
+        playbackRateMax: 1.08,
+        peakGain: 0.2,
+        fadeInSec: 0.12,
+        fadeOutSec: 0.35,
+        filterType: 'bandpass',
+        filterFreq: 1400,
+        filterQ: 1.1,
+        refDistance: 2.4,
+        maxDistance: 18.0,
+        rolloffFactor: 1.25,
+        kind: 'spatial',
+      });
+      return;
+    }
+
+    this.#playSpatialStaticFallback(x, y, z, clampedDur);
+  }
+
+  /** Procedural 3D fluorescent 60Hz/120Hz ballast buzz-flicker followed by filament pop. */
+  playSpatialLightPop(x, y, z) {
+    if (
+      this.#destroyed ||
+      this.#paused ||
+      this.#ended ||
+      !this.#ctx ||
+      this.#ctx.state !== 'running' ||
+      !this.#visorFilter
+    ) {
+      return;
+    }
+
+    const now = this.#ctx.currentTime;
+    const panner = this.#createSpatialPanner(x, y, z, 2.6, 18.0, 1.25);
+    const destNode = panner || this.#visorFilter;
+    const pannerGroup = panner ? { panner, remaining: 0 } : null;
+    if (panner) {
+      this.#activePanners.add(panner);
+    }
+
+    const trackNode = (source, nodes) => {
+      if (pannerGroup) pannerGroup.remaining += 1;
+      const entry = {
+        source,
+        nodes,
+        kind: 'spatial',
+        pannerGroup,
+      };
+      this.#activeSources.add(entry);
+      source.onended = () => {
+        this.#releaseActiveEntry(entry);
+      };
+    };
+
+    // 60Hz / 120Hz sputtering fluorescent ballast buzz (~0.62s).
+    const buzzA = this.#ctx.createOscillator();
+    const buzzB = this.#ctx.createOscillator();
+    const buzzFilter = this.#ctx.createBiquadFilter();
+    const buzzGain = this.#ctx.createGain();
+    buzzA.type = 'sawtooth';
+    buzzA.frequency.setValueAtTime(60, now);
+    buzzB.type = 'square';
+    buzzB.frequency.setValueAtTime(120, now);
+    buzzFilter.type = 'bandpass';
+    buzzFilter.frequency.setValueAtTime(1150, now);
+    buzzFilter.Q.value = 1.4;
+
+    buzzGain.gain.setValueAtTime(0.001, now);
+    buzzGain.gain.linearRampToValueAtTime(0.09, now + 0.05);
+    buzzGain.gain.setValueAtTime(0.015, now + 0.16);
+    buzzGain.gain.linearRampToValueAtTime(0.11, now + 0.24);
+    buzzGain.gain.setValueAtTime(0.02, now + 0.36);
+    buzzGain.gain.linearRampToValueAtTime(0.12, now + 0.5);
+    buzzGain.gain.exponentialRampToValueAtTime(0.001, now + 0.63);
+
+    buzzA.connect(buzzFilter);
+    buzzB.connect(buzzFilter);
+    buzzFilter.connect(buzzGain);
+    buzzGain.connect(destNode);
+
+    trackNode(buzzA, [buzzA, buzzFilter, buzzGain]);
+    trackNode(buzzB, [buzzB]);
+
+    buzzA.start(now);
+    buzzB.start(now);
+    buzzA.stop(now + 0.64);
+    buzzB.stop(now + 0.64);
+
+    // Crisp filament pop transient at end of flicker (~0.62s).
+    if (this.#noiseBuffer) {
+      const pop = this.#ctx.createBufferSource();
+      pop.buffer = this.#noiseBuffer;
+      const popFilter = this.#ctx.createBiquadFilter();
+      popFilter.type = 'bandpass';
+      popFilter.frequency.setValueAtTime(2200, now + 0.62);
+      popFilter.frequency.exponentialRampToValueAtTime(520, now + 0.72);
+      popFilter.Q.value = 1.6;
+      const popGain = this.#ctx.createGain();
+      popGain.gain.setValueAtTime(0.001, now + 0.61);
+      popGain.gain.linearRampToValueAtTime(0.32, now + 0.625);
+      popGain.gain.exponentialRampToValueAtTime(0.001, now + 0.78);
+
+      pop.connect(popFilter);
+      popFilter.connect(popGain);
+      popGain.connect(destNode);
+      trackNode(pop, [pop, popFilter, popGain]);
+      pop.start(now + 0.61);
+      pop.stop(now + 0.8);
+    }
+  }
+
   destroy() {
     if (this.#destroyed) return;
     this.#destroyed = true;
@@ -951,6 +1284,7 @@ export class HorrorAudio {
       this.#droneOscB?.disconnect();
       this.#droneFilter?.disconnect();
       this.#droneGain?.disconnect();
+      this.#stalkerPanner?.disconnect();
       this.#visorFilter?.disconnect();
       this.#heartbeatGain?.disconnect();
       this.#compressor?.disconnect();
@@ -966,6 +1300,7 @@ export class HorrorAudio {
     this.#ctx = null;
     this.#masterGain = null;
     this.#compressor = null;
+    this.#stalkerPanner = null;
     this.#visorFilter = null;
     this.#heartbeatGain = null;
     this.#droneOscA = null;
@@ -1402,6 +1737,228 @@ export class HorrorAudio {
     }
   }
 
+  #setPannerPosition(panner, x, y, z) {
+    if (!panner || !this.#ctx) return;
+    if (panner.positionX) {
+      const now = this.#ctx.currentTime;
+      panner.positionX.setValueAtTime(x, now);
+      panner.positionY.setValueAtTime(y, now);
+      panner.positionZ.setValueAtTime(z, now);
+    } else if (typeof panner.setPosition === 'function') {
+      panner.setPosition(x, y, z);
+    }
+  }
+
+  #createSpatialPanner(x, y, z, refDist, maxDist, rolloff) {
+    if (
+      !this.#ctx ||
+      !this.#visorFilter ||
+      typeof this.#ctx.createPanner !== 'function'
+    ) {
+      return null;
+    }
+    const panner = this.#ctx.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.distanceModel = 'inverse';
+    panner.refDistance = refDist;
+    panner.maxDistance = maxDist;
+    panner.rolloffFactor = rolloff;
+    panner.coneInnerAngle = 360;
+    panner.coneOuterAngle = 360;
+    panner.coneOuterGain = 1;
+    this.#setPannerPosition(panner, x, y, z);
+    panner.connect(this.#visorFilter);
+    return panner;
+  }
+
+  #releaseActiveEntry(entry) {
+    for (let i = 0; i < entry.nodes.length; i += 1) {
+      try {
+        entry.nodes[i].disconnect();
+      } catch {
+        // Ignore disconnect errors on cleanup.
+      }
+    }
+    if (entry.pannerGroup) {
+      entry.pannerGroup.remaining -= 1;
+      if (entry.pannerGroup.remaining <= 0) {
+        try {
+          entry.pannerGroup.panner.disconnect();
+        } catch {
+          // Ignore disconnect errors on cleanup.
+        }
+        this.#activePanners.delete(entry.pannerGroup.panner);
+      }
+    }
+    this.#activeSources.delete(entry);
+  }
+
+  #playSpatialBuffer({
+    buffer,
+    x,
+    y,
+    z,
+    sliceMin,
+    sliceMax,
+    playbackRateMin,
+    playbackRateMax,
+    peakGain,
+    fadeInSec,
+    fadeOutSec,
+    filterType,
+    filterFreq,
+    filterQ,
+    refDistance,
+    maxDistance,
+    rolloffFactor,
+    kind,
+  }) {
+    if (!this.#ctx || !this.#visorFilter || !buffer) return;
+
+    const now = this.#ctx.currentTime;
+    const sliceLen = Math.min(randomRange(sliceMin, sliceMax), buffer.duration);
+    const maxOffset = Math.max(0, buffer.duration - sliceLen);
+    const offsetSec = Math.random() * maxOffset;
+    const playbackRate = randomRange(playbackRateMin, playbackRateMax);
+    const effectiveDur = Math.max(0.15, sliceLen / playbackRate);
+    const fadeIn = Math.min(fadeInSec, effectiveDur * 0.3);
+    const fadeOut = Math.min(fadeOutSec, effectiveDur * 0.45);
+    const fadeOutStart = Math.max(
+      now + fadeIn + 0.01,
+      now + effectiveDur - fadeOut,
+    );
+
+    const src = this.#ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.setValueAtTime(playbackRate, now);
+
+    const filter = this.#ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.frequency.setValueAtTime(filterFreq, now);
+    filter.Q.value = filterQ;
+
+    const gain = this.#ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(peakGain, now + fadeIn);
+    gain.gain.setValueAtTime(peakGain, fadeOutStart);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + effectiveDur);
+
+    const panner = this.#createSpatialPanner(
+      x,
+      y,
+      z,
+      refDistance,
+      maxDistance,
+      rolloffFactor,
+    );
+    const nodes = panner ? [src, filter, gain, panner] : [src, filter, gain];
+    if (panner) {
+      this.#activePanners.add(panner);
+    }
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(panner || this.#visorFilter);
+
+    const entry = {
+      source: src,
+      nodes,
+      kind,
+      pannerGroup: panner ? { panner, remaining: 1 } : null,
+    };
+    this.#activeSources.add(entry);
+    src.onended = () => {
+      this.#releaseActiveEntry(entry);
+    };
+
+    src.start(now, offsetSec, sliceLen);
+  }
+
+  #playSpatialMetalFallback(x, y, z, intensity) {
+    if (!this.#ctx || !this.#visorFilter) return;
+    const now = this.#ctx.currentTime;
+    const panner = this.#createSpatialPanner(x, y, z, 3.0, 24.0, 1.15);
+    const osc = this.#ctx.createOscillator();
+    const gain = this.#ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(195, now);
+    osc.frequency.exponentialRampToValueAtTime(78, now + 0.45);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.2 * intensity, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    osc.connect(gain);
+    gain.connect(panner || this.#visorFilter);
+    if (panner) this.#activePanners.add(panner);
+    const entry = {
+      source: osc,
+      nodes: panner ? [osc, gain, panner] : [osc, gain],
+      kind: 'spatial',
+      pannerGroup: panner ? { panner, remaining: 1 } : null,
+    };
+    this.#activeSources.add(entry);
+    osc.onended = () => this.#releaseActiveEntry(entry);
+    osc.start(now);
+    osc.stop(now + 0.5);
+  }
+
+  #playSpatialDripFallback(x, y, z) {
+    if (!this.#ctx || !this.#visorFilter) return;
+    const now = this.#ctx.currentTime;
+    const panner = this.#createSpatialPanner(x, y, z, 2.2, 16.0, 1.3);
+    const osc = this.#ctx.createOscillator();
+    const gain = this.#ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1180, now);
+    osc.frequency.exponentialRampToValueAtTime(640, now + 0.09);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    osc.connect(gain);
+    gain.connect(panner || this.#visorFilter);
+    if (panner) this.#activePanners.add(panner);
+    const entry = {
+      source: osc,
+      nodes: panner ? [osc, gain, panner] : [osc, gain],
+      kind: 'spatial',
+      pannerGroup: panner ? { panner, remaining: 1 } : null,
+    };
+    this.#activeSources.add(entry);
+    osc.onended = () => this.#releaseActiveEntry(entry);
+    osc.start(now);
+    osc.stop(now + 0.16);
+  }
+
+  #playSpatialStaticFallback(x, y, z, duration) {
+    if (!this.#ctx || !this.#visorFilter || !this.#noiseBuffer) return;
+    const now = this.#ctx.currentTime;
+    const panner = this.#createSpatialPanner(x, y, z, 2.4, 18.0, 1.25);
+    const src = this.#ctx.createBufferSource();
+    src.buffer = this.#noiseBuffer;
+    src.loop = true;
+    const filter = this.#ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1400, now);
+    filter.Q.value = 1.1;
+    const gain = this.#ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.09, now + 0.12);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(panner || this.#visorFilter);
+    if (panner) this.#activePanners.add(panner);
+    const entry = {
+      source: src,
+      nodes: panner ? [src, filter, gain, panner] : [src, filter, gain],
+      kind: 'spatial',
+      pannerGroup: panner ? { panner, remaining: 1 } : null,
+    };
+    this.#activeSources.add(entry);
+    src.onended = () => this.#releaseActiveEntry(entry);
+    src.start(now);
+    src.stop(now + duration + 0.04);
+  }
+
   #stopAllActiveOneShots() {
     this.#whisperActive = false;
     for (const entry of this.#activeSources) {
@@ -1420,6 +1977,14 @@ export class HorrorAudio {
       }
     }
     this.#activeSources.clear();
+    for (const panner of this.#activePanners) {
+      try {
+        panner.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+    }
+    this.#activePanners.clear();
   }
 
   #playRandomIndustrialScare() {

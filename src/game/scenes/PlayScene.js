@@ -220,6 +220,11 @@ export class PlayScene extends Phaser.Scene {
     this.lockerEventCooldown = 0;
     this.breakerSparks = null;
     this.corridorFixtures = [];
+    this.metalBangTimer = 0;
+    this.lightPopTimer = 0;
+    this.waterDripTimer = 0;
+    this.radioStaticTimer = 0;
+    this.lockerStaticCooldown = 0;
     this.exitDoor = null;
     this.powerNoticeTimer = 0;
     this.breathHoldDurationSec = 0;
@@ -333,6 +338,11 @@ export class PlayScene extends Phaser.Scene {
     this.lockerEventCooldown = 0;
     this.breakerSparks = null;
     this.corridorFixtures = [];
+    this.metalBangTimer = 0;
+    this.lightPopTimer = 0;
+    this.waterDripTimer = 0;
+    this.radioStaticTimer = 0;
+    this.lockerStaticCooldown = 0;
     this.exitDoor = null;
     this.powerNoticeTimer = 0;
     this.breathHoldDurationSec = 0;
@@ -354,6 +364,7 @@ export class PlayScene extends Phaser.Scene {
     this.panicSpikes = 0;
     this.vocalAlerts = 0;
     this.lastFogFar = BASE_FOG_FAR;
+    this.#resetMicroScareTimers();
   }
 
   preload() {
@@ -534,7 +545,7 @@ export class PlayScene extends Phaser.Scene {
     this.#updateFloorHazards(dt, preStalkerDist);
     this.#updatePanicDirector(dt, preStalkerDist, validLivePulse);
     this.#updateFlashlightAndFill(time, dt, preStalkerDist);
-    this.#updateCorridorFixtures(time);
+    this.#updateCorridorFixtures(time, dt);
     this.#updateAntiSpam(dt, time);
     this.#updateOxygenAndFilters(dt);
     this.#updateBlinkMechanic(dt);
@@ -552,6 +563,7 @@ export class PlayScene extends Phaser.Scene {
       this.stalkerPos.x,
       this.stalkerPos.z,
     );
+    this.#updateMicroScares(dt, stalkerDist);
 
     const silentBreath =
       bioState.isHoldingBreath &&
@@ -589,6 +601,13 @@ export class PlayScene extends Phaser.Scene {
     }
     this.#syncRunStats();
 
+    const cam = this.world.camera;
+    this.horrorAudio.updateListener(cam.x, cam.y, cam.z, this.yaw, this.pitch);
+    this.horrorAudio.updateStalkerPosition(
+      this.stalkerPos.x,
+      1.35,
+      this.stalkerPos.z,
+    );
     this.audioInput.mode = bioState.mode;
     this.audioInput.isHoldingBreath = silentBreath;
     this.audioInput.pulseBpm = bioState.pulseBpm;
@@ -706,6 +725,7 @@ export class PlayScene extends Phaser.Scene {
     this.waterStepTimer = 0;
     this.hazardEventCooldown = 0;
     this.playerMovedThisFrame = false;
+    this.#resetMicroScareTimers();
 
     this.breakerSparks?.killAll?.();
     this.#clearSectorGeometry();
@@ -1010,9 +1030,14 @@ export class PlayScene extends Phaser.Scene {
       this.corridorFixtures.push({
         light,
         tubeMesh,
+        baseColor: cl.color,
         baseIntensity: 1.3,
         flicker: i === 0 || i === 4,
         seed: i * 1.9 + 0.7,
+        x: cl.x,
+        z: cl.z,
+        popState: 'ON',
+        popTimer: 0,
       });
     }
 
@@ -1434,7 +1459,190 @@ export class PlayScene extends Phaser.Scene {
     }
   }
 
-  #updateCorridorFixtures(time) {
+  #resetMicroScareTimers() {
+    this.metalBangTimer = 18 + Math.random() * 14;
+    this.lightPopTimer = 24 + Math.random() * 16;
+    this.waterDripTimer = 9 + Math.random() * 7;
+    this.radioStaticTimer = 22 + Math.random() * 16;
+    this.lockerStaticCooldown = 0;
+  }
+
+  #pickPatrolCellInRing(px, pz, minDist, maxDist, requireNoLOS, biasBehind) {
+    const count = this.patrolCells.length;
+    if (count === 0) return null;
+
+    const fwdX = -Math.sin(this.yaw);
+    const fwdZ = -Math.cos(this.yaw);
+    const startIdx = Math.floor(Math.random() * count);
+    let fallback = null;
+
+    for (let i = 0; i < count; i += 1) {
+      const cell = this.patrolCells[(startIdx + i) % count];
+      const d = this.#distanceXZ(px, pz, cell.x, cell.z);
+      if (d < minDist || d > maxDist) continue;
+      if (requireNoLOS && hasLineOfSight(px, pz, cell.x, cell.z)) continue;
+
+      if (!biasBehind) return cell;
+      const dot = ((cell.x - px) * fwdX + (cell.z - pz) * fwdZ) / (d || 1);
+      if (dot <= 0.35) return cell;
+      if (!fallback) fallback = cell;
+    }
+
+    return fallback;
+  }
+
+  #updateMicroScares(dt, stalkerDist) {
+    if (
+      this.graceTimer > 0 ||
+      this.stalkerState === 'CHASE' ||
+      gameState.jumpscare ||
+      gameState.paused ||
+      gameState.caught ||
+      gameState.escaped ||
+      !this.world
+    ) {
+      return;
+    }
+
+    const cam = this.world.camera;
+    const px = cam.x;
+    const pz = cam.z;
+    this.lockerStaticCooldown = Math.max(0, this.lockerStaticCooldown - dt);
+
+    // 1. Distant Metal Bang (18-32s, slightly tighter with panicLevel / Phase 2+).
+    const tensionRate =
+      1 + this.panicLevel * 0.25 + (this.phase >= 2 ? 0.15 : 0);
+    this.metalBangTimer -= dt * tensionRate;
+    if (this.metalBangTimer <= 0) {
+      const cell = this.#pickPatrolCellInRing(px, pz, 9.0, 17.0, true, true);
+      if (cell) {
+        this.horrorAudio.playSpatialMetalBang(
+          cell.x,
+          1.4,
+          cell.z,
+          0.9 + this.panicLevel * 0.2,
+        );
+      }
+      this.metalBangTimer = 18 + Math.random() * 14;
+    }
+
+    // 2. Ceiling Fluorescent Buzz & Blackout Pop (24-40s, reuses existing fixtures).
+    this.lightPopTimer -= dt;
+    if (this.lightPopTimer <= 0) {
+      let chosenFixture = null;
+      const fCount = this.corridorFixtures.length;
+      if (fCount > 0) {
+        const start = Math.floor(Math.random() * fCount);
+        for (let i = 0; i < fCount; i += 1) {
+          const fx = this.corridorFixtures[(start + i) % fCount];
+          if (fx.popState !== 'ON') continue;
+          const d = this.#distanceXZ(px, pz, fx.x, fx.z);
+          if (d >= 4.5 && d <= 11.5) {
+            chosenFixture = fx;
+            break;
+          }
+        }
+      }
+      if (chosenFixture) {
+        chosenFixture.popState = 'FLICKER';
+        chosenFixture.popTimer = 0.65;
+        this.horrorAudio.playSpatialLightPop(
+          chosenFixture.x,
+          WALL_HEIGHT - 0.5,
+          chosenFixture.z,
+        );
+        this.lightPopTimer = 24 + Math.random() * 16;
+      } else {
+        this.lightPopTimer = 4.0;
+      }
+    }
+
+    // 3. Directional Ceiling Water Drips (9-16s, anchored near WATER patches or ceiling).
+    this.waterDripTimer -= dt;
+    if (this.waterDripTimer <= 0) {
+      let dripX = 0;
+      let dripZ = 0;
+      let foundDrip = false;
+      for (let i = 0; i < this.hazards.length; i += 1) {
+        const h = this.hazards[i];
+        if (h.type !== 'WATER') continue;
+        if (this.#distanceXZ(px, pz, h.x, h.z) <= 11.0) {
+          dripX = h.x;
+          dripZ = h.z;
+          foundDrip = true;
+          break;
+        }
+      }
+      if (!foundDrip) {
+        const cell = this.#pickPatrolCellInRing(
+          px,
+          pz,
+          4.0,
+          11.0,
+          false,
+          false,
+        );
+        if (cell) {
+          dripX = cell.x;
+          dripZ = cell.z;
+          foundDrip = true;
+        }
+      }
+      if (foundDrip) {
+        this.horrorAudio.playSpatialWaterDrip(dripX, 2.6, dripZ);
+      }
+      this.waterDripTimer = 9 + Math.random() * 7;
+    }
+
+    // 4. Distorted Radio Static Bursts (proximity trigger + 22-38s atmospheric interval).
+    if (
+      this.lockerStaticCooldown <= 0 &&
+      stalkerDist <= 14.0 &&
+      (this.panicLevel >= 0.55 ||
+        (this.lockerState === 'INSIDE' && stalkerDist <= 7.0))
+    ) {
+      this.horrorAudio.playSpatialRadioStatic(
+        this.stalkerPos.x,
+        1.5,
+        this.stalkerPos.z,
+        1.65,
+      );
+      this.lockerStaticCooldown = 18 + Math.random() * 10;
+    }
+
+    this.radioStaticTimer -= dt;
+    if (this.radioStaticTimer <= 0) {
+      if (
+        this.overrideTerminal &&
+        this.#distanceXZ(
+          px,
+          pz,
+          this.overrideTerminal.x,
+          this.overrideTerminal.z,
+        ) <= 13.0
+      ) {
+        this.horrorAudio.playSpatialRadioStatic(
+          this.overrideTerminal.mountX,
+          1.45,
+          this.overrideTerminal.mountZ,
+          1.9,
+        );
+      } else {
+        const cell = this.#pickPatrolCellInRing(px, pz, 6.0, 14.0, true, false);
+        if (cell) {
+          this.horrorAudio.playSpatialRadioStatic(
+            cell.x,
+            1.5,
+            cell.z,
+            1.5 + Math.random() * 1.4,
+          );
+        }
+      }
+      this.radioStaticTimer = 22 + Math.random() * 16;
+    }
+  }
+
+  #updateCorridorFixtures(time, dt) {
     const redAlert = this.phase === 3;
     const pulse = redAlert
       ? 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(time * 0.008))
@@ -1442,6 +1650,34 @@ export class PlayScene extends Phaser.Scene {
 
     for (let i = 0; i < this.corridorFixtures.length; i += 1) {
       const fx = this.corridorFixtures[i];
+      if (fx.popState === 'FLICKER') {
+        fx.popTimer -= dt;
+        const burst = Math.sin(time * 0.14 + fx.seed) > 0.1 ? 1.45 : 0.08;
+        fx.light.setIntensity(fx.baseIntensity * burst);
+        fx.tubeMesh.setGlow(burst);
+        if (fx.popTimer <= 0) {
+          fx.popState = 'OUT';
+          fx.popTimer = 8.0 + Math.random() * 4.0;
+          fx.light.setIntensity(0);
+          fx.tubeMesh.setTint(0x1f2630).setGlow(0);
+        }
+        continue;
+      }
+      if (fx.popState === 'OUT') {
+        fx.popTimer -= dt;
+        fx.light.setIntensity(0);
+        fx.tubeMesh.setTint(0x1f2630).setGlow(0);
+        if (fx.popTimer <= 0) {
+          fx.popState = 'ON';
+          if (redAlert) {
+            fx.tubeMesh.setTint(0xef4444).setGlow(1.0 * pulse);
+          } else {
+            fx.light.setColor(fx.baseColor).setIntensity(fx.baseIntensity);
+            fx.tubeMesh.setTint(fx.baseColor).setGlow(0.85);
+          }
+        }
+        continue;
+      }
       if (redAlert) {
         fx.light
           .setColor(0xdc2626)
