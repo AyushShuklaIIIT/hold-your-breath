@@ -83,6 +83,7 @@ npm install
 node scripts/generate-icon.mjs   # regenerates build/icon.png & build/icon.ico
 npm start                        # launches Electron Forge dev server
 ```
+**`npm start` starts the game quickly using your key in the `.env` file. If there is no key, then a key will be asked during camera calibration. For keyboard mode, no key is required.**
 
 ## Verification & Packaging
 ```bash
@@ -91,7 +92,7 @@ npx oxlint
 npx vite build --config vite.renderer.config.mjs
 npm run package                   # outputs packaged app to out/
 ```
-Packaged builds automatically exclude `.env*` files, ship only the target platform's SmartSpectra native closure (`graph/` models + DLLs unpacked on disk), and bundle all transitive dependencies.
+Packaged builds automatically exclude `.env*` files, ship only the target platform's SmartSpectra native closure (`graph/` models + DLLs unpacked on disk), and bundle all transitive dependencies. **The `.exe` file of the game is also found in `out/` folder after running `npm run package`.**
 
 ## Disclaimer & Credits
 Biometric readings from the SmartSpectra SDK are used strictly for gameplay and entertainment purposes here, not for medical diagnosis, monitoring, or treatment
